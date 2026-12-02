@@ -18,7 +18,6 @@ def get_secret(key):
 saved_gemini = get_secret("GEMINI_API_KEY")
 saved_cookie = get_secret("TRENDYOL_COOKIE")
 raw_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
-# Sadece rakamları ayıklar (örn: 'trendyol.com682865 ' -> '682865')
 saved_supplier_id = "".join(re.findall(r"\d+", raw_supplier_id))
 saved_api_key = get_secret("TRENDYOL_API_KEY")
 saved_api_secret = get_secret("TRENDYOL_API_SECRET")
@@ -48,10 +47,7 @@ def add_log(msg):
     state["logs"] = state["logs"][:50]
 
 def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
-    urls = [
-        f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100",
-        f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100"
-    ]
+    url = f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100"
     auth_str = f"{api_key}:{api_secret}"
     b64_auth = base64.b64encode(auth_str.encode()).decode()
 
@@ -61,21 +57,11 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         "Accept": "application/json"
     }
 
-    data = None
-    last_err = None
-    for url in urls:
-        try:
-            resp = requests.get(url, headers=headers, timeout=20)
-            resp.raise_for_status()
-            data = resp.json()
-            break
-        except Exception as e:
-            last_err = e
-            continue
+    resp = requests.get(url, headers=headers, timeout=20)
+    if resp.status_code != 200:
+        raise Exception(f"HTTP {resp.status_code}: {resp.text[:150]}")
 
-    if data is None:
-        raise last_err
-
+    data = resp.json()
     items = data.get("content", [])
     eligible = []
     multipack_keywords = ["2'li", "3'lü", "4'lü", "5'li", "6'lı", "10'lu", "12'li", "paket", "set"]
@@ -159,12 +145,9 @@ def run_real_scan_and_plan():
             add_log("UYARI: Belirlediğiniz stok/fiyat filtrelerine uyan ürün kalmadı. Kriterleri esnetip tekrar deneyin.")
             state["status"] = "Kriterlere Uyan Ürün Yok"
 
-    except requests.exceptions.HTTPError as e:
-        add_log(f"Trendyol API Yetki/Bağlantı Hatası ({e.response.status_code}): API Key ve Secret değerlerini kontrol edin.")
-        state["status"] = "API Yetki Hatası"
     except Exception as e:
-        add_log(f"Sistem Hatası: {str(e)[:100]}")
-        state["status"] = "Hata Oluştu"
+        add_log(f"API Detayı: {str(e)}")
+        state["status"] = "Bağlantı Kontrol Gerekli"
 
     state["last_run"] = datetime.now().strftime("%H:%M:%S")
 
