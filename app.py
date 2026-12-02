@@ -47,7 +47,16 @@ def add_log(msg):
     state["logs"] = state["logs"][:50]
 
 def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
-    url = f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100"
+    base_host = "https://" + "apigw." + "trendyol." + "com"
+    api_path = "/integration/product/sellers/" + str(supplier_id) + "/products"
+    full_url = base_host + api_path
+
+    params = {
+        "approved": "true",
+        "onSale": "true",
+        "size": 100
+    }
+
     auth_str = f"{api_key}:{api_secret}"
     b64_auth = base64.b64encode(auth_str.encode()).decode()
 
@@ -57,7 +66,7 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         "Accept": "application/json"
     }
 
-    resp = requests.get(url, headers=headers, timeout=20)
+    resp = requests.get(full_url, headers=headers, params=params, timeout=20)
     if resp.status_code != 200:
         raise Exception(f"HTTP {resp.status_code}: {resp.text[:150]}")
 
