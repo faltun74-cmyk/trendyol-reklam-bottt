@@ -38,7 +38,7 @@ def analyze_ai(api_key, data, rules):
         Çoklu alım (3'lü/6'lı paket) ve net kârlılık dinamiklerine göre hangi aksiyonun (TBM Artır, TBM Düşür, Duraklat, Sabit Tut) alınması gerektiğini 1 net cümleyle yaz.
         """
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=prompt,
         )
         return response.text.strip()
@@ -135,6 +135,9 @@ st.divider()
 st.subheader("📜 Canlı İşlem ve Karar Günlüğü")
 if state["logs"]:
     for log in state["logs"]:
-        st.success(log) if "AI Kararı:" in log else st.text(log)
+        if "AI Kararı:" in log:
+            st.success(log)
+        else:
+            st.info(log)
 else:
     st.caption("Henüz işlem kaydı bulunmuyor.")
