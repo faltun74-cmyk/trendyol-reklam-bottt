@@ -5,18 +5,21 @@ import json
 import requests
 import base64
 import pandas as pd
+import re
 
 st.set_page_config(page_title="Trendyol Reklam Botu", page_icon="🤖", layout="centered")
 
 def get_secret(key):
     try:
-        return st.secrets.get(key, "")
+        return str(st.secrets.get(key, "")).strip()
     except Exception:
         return ""
 
 saved_gemini = get_secret("GEMINI_API_KEY")
 saved_cookie = get_secret("TRENDYOL_COOKIE")
-saved_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
+raw_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
+# Sadece rakamları ayıklar (örn: 'trendyol.com682865 ' -> '682865')
+saved_supplier_id = "".join(re.findall(r"\d+", raw_supplier_id))
 saved_api_key = get_secret("TRENDYOL_API_KEY")
 saved_api_secret = get_secret("TRENDYOL_API_SECRET")
 
@@ -45,7 +48,10 @@ def add_log(msg):
     state["logs"] = state["logs"][:50]
 
 def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
-    url = f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100"
+    urls = [
+        f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100",
+        f"https://trendyol.com{supplier_id}/products?approved=true&onSale=true&size=100"
+    ]
     auth_str = f"{api_key}:{api_secret}"
     b64_auth = base64.b64encode(auth_str.encode()).decode()
 
@@ -55,11 +61,22 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         "Accept": "application/json"
     }
 
-    resp = requests.get(url, headers=headers, timeout=20)
-    resp.raise_for_status()
-    data = resp.json()
-    items = data.get("content", [])
+    data = None
+    last_err = None
+    for url in urls:
+        try:
+            resp = requests.get(url, headers=headers, timeout=20)
+            resp.raise_for_status()
+            data = resp.json()
+            break
+        except Exception as e:
+            last_err = e
+            continue
 
+    if data is None:
+        raise last_err
+
+    items = data.get("content", [])
     eligible = []
     multipack_keywords = ["2'li", "3'lü", "4'lü", "5'li", "6'lı", "10'lu", "12'li", "paket", "set"]
 
@@ -118,7 +135,7 @@ def build_campaign_plan_ai(gemini_key, products, rules):
 
 def run_real_scan_and_plan():
     state["status"] = "Gerçek Mağaza Ürünleri Çekiliyor..."
-    add_log("Trendyol Satıcı API üzerinden mağaza ürünleri sorgulanıyor...")
+    add_log(f"Satıcı ID ({saved_supplier_id}) üzerinden mağaza ürünleri sorgulanıyor...")
 
     if not (saved_supplier_id and saved_api_key and saved_api_secret):
         add_log("HATA: Secrets kasasında TRENDYOL_SUPPLIER_ID, API_KEY veya API_SECRET eksik!")
@@ -143,7 +160,7 @@ def run_real_scan_and_plan():
             state["status"] = "Kriterlere Uyan Ürün Yok"
 
     except requests.exceptions.HTTPError as e:
-        add_log(f"Trendyol API Yetki/Bağlantı Hatası ({e.response.status_code}): API bilgilerinizi kontrol edin.")
+        add_log(f"Trendyol API Yetki/Bağlantı Hatası ({e.response.status_code}): API Key ve Secret değerlerini kontrol edin.")
         state["status"] = "API Yetki Hatası"
     except Exception as e:
         add_log(f"Sistem Hatası: {str(e)[:100]}")
@@ -209,7 +226,7 @@ if state["eligible_products"]:
 st.divider()
 
 with st.expander("🔑 API & Bağlantı Durumu (Secrets)", expanded=False):
-    st.write(f"• **Satıcı ID:** {'✅ Kayıtlı' if saved_supplier_id else '❌ Eksik'}")
+    st.write(f"• **Satıcı ID:** {'✅ ' + saved_supplier_id if saved_supplier_id else '❌ Eksik'}")
     st.write(f"• **Trendyol API Key/Secret:** {'✅ Kayıtlı' if (saved_api_key and saved_api_secret) else '❌ Eksik'}")
     st.write(f"• **Gemini AI Anahtarı:** {'✅ Kayıtlı' if saved_gemini else '❌ Eksik'}")
     st.write(f"• **Oturum Çerezi:** {'✅ Kayıtlı' if saved_cookie else '⚠️ İsteğe Bağlı'}")
