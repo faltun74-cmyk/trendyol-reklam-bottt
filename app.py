@@ -6,6 +6,15 @@ import requests
 
 st.set_page_config(page_title="Trendyol Reklam Botu", page_icon="🤖", layout="centered")
 
+def get_secret(key):
+    try:
+        return st.secrets.get(key, "")
+    except Exception:
+        return ""
+
+saved_gemini = get_secret("GEMINI_API_KEY")
+saved_cookie = get_secret("TRENDYOL_COOKIE")
+
 if "bot_state" not in st.session_state:
     st.session_state.bot_state = {
         "running": False,
@@ -108,9 +117,11 @@ with btn_col2:
 
 st.divider()
 
-with st.expander("🔑 Trendyol & Yapay Zeka Bağlantı Ayarları", expanded=True):
-    gemini_key = st.text_input("Gemini API Anahtarı (Google AI Studio)", type="password")
-    session_cookie = st.text_area("Trendyol Oturum Çerezi (JSON - Test için boş bırakabilirsiniz)", height=90)
+with st.expander("🔑 Trendyol & Yapay Zeka Bağlantı Ayarları", expanded=not (saved_gemini and saved_cookie)):
+    if saved_gemini and saved_cookie:
+        st.success("✅ API Anahtarı ve Trendyol Çerezi Secrets kasasından otomatik yüklendi.")
+    gemini_key = st.text_input("Gemini API Anahtarı (Google AI Studio)", value=saved_gemini, type="password")
+    session_cookie = st.text_area("Trendyol Oturum Çerezi (JSON)", value=saved_cookie, height=90)
 
     if st.button("⚡ Şimdi Çalıştır ve Test Et", use_container_width=True):
         state["running"] = True
