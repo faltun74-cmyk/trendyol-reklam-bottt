@@ -96,7 +96,6 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
             continue
 
         eligible.append({
-            "Seç": True,
             "Ürün Adı": title[:45],
             "Barkod": barcode,
             "Stok": stock,
@@ -247,5 +246,5 @@ else:
     st.caption("Bot henüz bir işlem gerçekleştirmedi. Yukarıdaki butona basarak başlatabilirsiniz.")
 
 if state["eligible_products"]:
-    st.subheader(f"✅ Reklam İçin Seçilen Ürünler ({len(state['eligible_products'])} Adet)")
-    df = pd.DataFrame(state["eligible_products"])
+    barcodes_text = "\n".join([p["Barkod"] for p in state["eligible_products"]])
+    st.subheader("📋 Tek Tıkla Kopyalanacak Hazır Barkodlar")
