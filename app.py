@@ -1,239 +1,176 @@
 import streamlit as st
 from datetime import datetime, timezone, timedelta
-import requests
-import base64
-import pandas as pd
-import re
-import json
-import os
+import requests, base64, pandas as pd, re, json, os
 
 st.set_page_config(page_title="Charm İç Giyim • Reklam Botu", page_icon="👑", layout="centered")
+LOG_FILE = "bot_v2.json"
 
-LOG_FILE = "bot_history.json"
+def get_secret(k):
+    try: return str(st.secrets.get(k, "")).strip()
+    except: return ""
 
-def get_secret(key):
-    try:
-        return str(st.secrets.get(key, "")).strip()
-    except Exception:
-        return ""
-
-raw_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
-saved_supplier_id = "".join(re.findall(r"\d+", raw_supplier_id))
-saved_api_key = get_secret("TRENDYOL_API_KEY")
-saved_api_secret = get_secret("TRENDYOL_API_SECRET")
-saved_ntfy = get_secret("NTFY_TOPIC") or "charm_icgiyim_trendyol_reklam"
-
-def get_tr_now():
-    return datetime.now(timezone(timedelta(hours=3)))
-
+SUPPLIER_ID = "".join(re.findall(r"\d+", get_secret("TRENDYOL_SUPPLIER_ID")))
+API_KEY = get_secret("TRENDYOL_API_KEY")
+API_SECRET = get_secret("TRENDYOL_API_SECRET")
+DEFAULT_NTFY = get_secret("NTFY_TOPIC") or "charm_icgiyim_trendyol_reklam"
 DAYS_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 
-def load_persistent_data():
+def get_now(): return datetime.now(timezone(timedelta(hours=3)))
+
+def load_data():
     if os.path.exists(LOG_FILE):
         try:
-            with open(LOG_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
+            with open(LOG_FILE, "r", encoding="utf-8") as f: return json.load(f)
+        except: pass
     return {
-        "running": True,
-        "status": "7/24 Akıllı Rotasyon Aktif",
-        "last_run": "-",
-        "ntfy_topic": saved_ntfy,
-        "action_history": [],
-        "active_products": [],
-        "alternative_products": [],
-        "rotation_advice": "",
-        "rules": {
-            "max_daily_budget": 200.0,
-            "max_ad_products": 5,
-            "min_roas": 4.5,
-            "base_cpc": 1.50,
-            "min_stock": 15,
-            "min_price": 120.0,
-            "only_multipack": True,
-            "peak_start": 19,
-            "peak_end": 0,
-            "peak_multiplier": 125,
-            "quiet_start": 1,
-            "quiet_end": 9,
-            "quiet_multiplier": 60,
-            "peak_days": ["Cuma", "Cumartesi", "Pazar"],
-            "weekend_bonus": 10
-        }
+        "running": True, "status": "7/24 Aktif", "last_run": "-", "ntfy": DEFAULT_NTFY,
+        "history": [], "active": [], "backup": [], "advice": "",
+        "rules": {"budget": 200.0, "limit": 5, "roas": 4.5, "cpc": 1.50, "stock": 15, "price": 120.0, "multi": True,
+                  "p_start": 19, "p_end": 0, "p_mult": 125, "q_start": 1, "q_end": 9, "q_mult": 60,
+                  "p_days": ["Cuma", "Cumartesi", "Pazar"], "w_bonus": 10}
     }
 
-def save_persistent_data(data):
+def save_data(d):
     try:
-        with open(LOG_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+        with open(LOG_FILE, "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False)
+    except: pass
 
-if "bot_state" not in st.session_state:
-    st.session_state.bot_state = load_persistent_data()
+if "st_data" not in st.session_state: st.session_state.st_data = load_data()
+S = st.session_state.st_data
 
-state = st.session_state.bot_state
-for k, v in [("ntfy_topic", saved_ntfy), ("active_products", []), ("alternative_products", []), ("rotation_advice", "")]:
-    if k not in state:
-        state[k] = v
-if "max_ad_products" not in state["rules"]:
-    state["rules"]["max_ad_products"] = 5
-if "min_roas" not in state["rules"]:
-    state["rules"]["min_roas"] = 4.5
-
-def send_mobile_push(topic, title, message):
-    clean_topic = topic.strip()
-    if not clean_topic:
-        return False, "Kanal adı boş."
+def push_notify(topic, title, msg):
+    if not topic.strip(): return False, "Kanal boş"
     try:
-        payload = {"topic": clean_topic, "title": title, "message": message, "priority": 4}
-        r = requests.post("https://ntfy.sh", json=payload, headers={"User-Agent": "CharmIcGiyimBot/1.0"}, timeout=15)
-        if r.status_code == 200:
-            return True, "Başarılı (HTTP 200)"
-        return False, f"HTTP {r.status_code}"
+        r = requests.post("https://ntfy.sh", json={"topic": topic.strip(), "title": title, "message": msg, "priority": 4}, timeout=12)
+        return r.status_code == 200, f"HTTP {r.status_code}"
+    except Exception as e: return False, str(e)[:60]
+
+def get_cpc(r):
+    now = get_now()
+    h, d, base = now.hour, DAYS_TR[now.weekday()], float(r["cpc"])
+    in_peak = (r["p_start"] <= h <= r["p_end"]) if r["p_start"] <= r["p_end"] else (h >= r["p_start"] or h <= r["p_end"])
+    in_quiet = (r["q_start"] <= h <= r["q_end"]) if r["q_start"] <= r["q_end"] else (h >= r["q_start"] or h <= r["q_end"])
+    if in_peak: mode, mult = "🔥 Zirve Saat", r["p_mult"] / 100.0
+    elif in_quiet: mode, mult = "🌙 Durgun Saat", r["q_mult"] / 100.0
+    else: mode, mult = "⚡ Normal Saat", 1.0
+    bonus = (r["w_bonus"] / 100.0) if d in r["p_days"] else 0.0
+    return max(0.30, round(base * (mult + bonus), 2)), mode, d, now.strftime("%H:%M")
+
+def log_act(act, tgt, det, res):
+    S["history"].insert(0, {"Zaman": get_now().strftime("%d.%m %H:%M"), "İşlem": act, "Hedef": tgt, "Detay": det, "Sonuç": res})
+    S["history"] = S["history"][:40]
+    save_data(S)
+
+def run_bot(src="Manuel", reset_active=False):
+    if not S["running"]:
+        S["status"] = "Durduruldu"; save_data(S); return
+    cpc, mode, day, tm = get_cpc(S["rules"])
+    try:
+        url = "https://" + "apigw." + "trendyol." + "com" + f"/integration/product/sellers/{SUPPLIER_ID}/products"
+        auth = base64.b64encode(f"{API_KEY}:{API_SECRET}".encode()).decode()
+        resp = requests.get(url, headers={"Authorization": f"Basic {auth}", "User-Agent": f"{SUPPLIER_ID} - SelfIntegration"}, params={"approved": "true", "onSale": "true", "size": 100}, timeout=20)
+        if resp.status_code != 200: raise Exception(f"HTTP {resp.status_code}")
+        items = resp.json().get("content", [])
+        cands, stocks = [], {}
+        kws = ["2'li", "3'lü", "4'lü", "5'li", "6'lı", "10'lu", "12'li", "paket", "set"]
+        for it in items:
+            t, b, st_q, pr = it.get("title", ""), it.get("barcode", "-"), int(it.get("quantity", 0)), float(it.get("salePrice", 0))
+            stocks[b] = st_q
+            if st_q < S["rules"]["stock"] or pr < S["rules"]["price"]: continue
+            is_m = any(k in t.lower() for k in kws)
+            if S["rules"]["multi"] and not is_m: continue
+            cands.append({"sc": pr + st_q * 0.5 + (150 if is_m else 0), "Ürün": t[:40], "Barkod": b, "Stok": st_q, "Fiyat": pr, "Tip": "Çoklu" if is_m else "Tekli"})
+        cands.sort(key=lambda x: x["sc"], reverse=True)
+        clean = [{k: v for k, v in c.items() if k != "sc"} for c in cands]
+        lim = int(S["rules"]["limit"])
+        cur = [] if reset_active else S.get("active", [])
+        if not cur:
+            S["active"], S["backup"] = clean[:lim], clean[lim:lim*2]
+            S["advice"] = f"En kârlı {len(S['active'])} yıldız ürün seçildi. Yedekte {len(S['backup'])} alternatif ürün hazır."
+            swap = False
+        else:
+            act_b = {p["Barkod"] for p in cur}
+            low = [p["Ürün"][:20] for p in cur if stocks.get(p["Barkod"], 0) < S["rules"]["stock"]]
+            S["backup"] = [c for c in clean if c["Barkod"] not in act_b][:lim]
+            swap = bool(low and S["backup"])
+            S["advice"] = f"🔄 DEĞİŞİM ÖNERİSİ: {', '.join(low)} stoğu azaldı. Durdurup yedekteki {len(S['backup'])} yeni ürüne geçin!" if swap else f"✅ Mevcut {len(cur)} ürün sağlıklı. Geçiş için {len(S['backup'])} yedek ürün hazır."
+        S["status"] = f"{mode} • TBM: {cpc} TL"
+        log_act(f"7/24 ({src})", f"{day} {tm}", f"TBM: {cpc} TL", "🔄 Değişim Önerisi" if swap else "✅ Güncel")
+        if S.get("ntfy") and (src == "Manuel" or swap):
+            push_notify(S["ntfy"], "Charm Ic Giyim Bot", f"{tm}: TBM {cpc} TL. {S['advice']}")
     except Exception as e:
-        return False, str(e)[:80]
+        S["status"] = f"Hata: {str(e)[:50]}"
+    S["last_run"] = get_now().strftime("%d.%m %H:%M")
+    save_data(S)
 
-def is_hour_in_range(current_h, start_h, end_h):
-    if start_h <= end_h:
-        return start_h <= current_h <= end_h
-    return current_h >= start_h or current_h <= end_h
-
-def calculate_dynamic_cpc(rules):
-    now = get_tr_now()
-    h = now.hour
-    day_name = DAYS_TR[now.weekday()]
-    base = float(rules["base_cpc"])
-
-    if is_hour_in_range(h, int(rules["peak_start"]), int(rules["peak_end"])):
-        mode = "🔥 Zirve Saat (Yüksek Teklif)"
-        mult = int(rules["peak_multiplier"]) / 100.0
-    elif is_hour_in_range(h, int(rules["quiet_start"]), int(rules["quiet_end"])):
-        mode = "🌙 Durgun Saat (Düşük TBM)"
-        mult = int(rules["quiet_multiplier"]) / 100.0
-    else:
-        mode = "⚡ Normal Saat (Standart TBM)"
-        mult = 1.0
-
-    day_bonus = (int(rules["weekend_bonus"]) / 100.0) if day_name in rules["peak_days"] else 0.0
-    final_cpc = max(0.30, round(base * (mult + day_bonus), 2))
-    return final_cpc, mode, day_name, now.strftime("%H:%M")
-
-def record_action(action_type, target, detail, result_status):
-    ts = get_tr_now().strftime("%d.%m %H:%M")
-    state["action_history"].insert(0, {"Zaman": ts, "İşlem": action_type, "Hedef": target, "Detay": detail, "Sonuç": result_status})
-    state["action_history"] = state["action_history"][:50]
-    save_persistent_data(state)
-
-def analyze_store_and_rotation(supplier_id, api_key, api_secret, rules, current_active):
-    full_url = "https://" + "apigw." + "trendyol." + "com" + "/integration/product/sellers/" + str(supplier_id) + "/products"
-    params = {"approved": "true", "onSale": "true", "size": 100}
-    b64_auth = base64.b64encode(f"{api_key}:{api_secret}".encode()).decode()
-    headers = {"Authorization": f"Basic {b64_auth}", "User-Agent": f"{supplier_id} - SelfIntegration", "Accept": "application/json"}
-    resp = requests.get(full_url, headers=headers, params=params, timeout=20)
-    if resp.status_code != 200:
-        raise Exception(f"HTTP {resp.status_code}")
-
-    items = resp.json().get("content", [])
-    candidates = []
-    stock_map = {}
-    multipack_keywords = ["2'li", "3'lü", "4'lü", "5'li", "6'lı", "10'lu", "12'li", "paket", "set"]
-
-    for item in items:
-        title = item.get("title", "İsimsiz Ürün")
-        barcode = item.get("barcode", "-")
-        stock = int(item.get("quantity", 0))
-        price = float(item.get("salePrice", 0))
-        stock_map[barcode] = stock
-
-        if stock < rules["min_stock"] or price < rules["min_price"]:
-            continue
-
-        is_multipack = any(kw in title.lower() for kw in multipack_keywords)
-        if rules["only_multipack"] and not is_multipack:
-            continue
-
-        score = price + (stock * 0.5) + (150 if is_multipack else 0)
-        candidates.append({
-            "score": score,
-            "Ürün Adı": title[:45],
-            "Barkod": barcode,
-            "Stok": stock,
-            "Fiyat (TL)": price,
-            "Paket": "Çoklu" if is_multipack else "Tekli"
-        })
-
-    candidates.sort(key=lambda x: x["score"], reverse=True)
-    limit = int(rules.get("max_ad_products", 5))
-    clean_candidates = [{k: v for k, v in c.items() if k != "score"} for c in candidates]
-
-    if not current_active:
-        active_list = clean_candidates[:limit]
-        alt_list = clean_candidates[limit:limit*2]
-        advice = f"İlk aşama için en kârlı {len(active_list)} yıldız ürün seçildi. Yedekte {len(alt_list)} güçlü alternatif ürün hazır bekliyor."
-        return active_list, alt_list, advice, False
-
-    # Mevcut reklam ürünlerini kontrol et: Stoğu kritik seviyenin altına düşen var mı?
-    active_barcodes = {p["Barkod"] for p in current_active}
-    to_pause = []
-    for p in current_active:
-        cur_stock = stock_map.get(p["Barkod"], 0)
-        if cur_stock < rules["min_stock"]:
-            to_pause.append(f"{p['Ürün Adı'][:25]} (Stok: {cur_stock})")
-
-    alt_list = [c for c in clean_candidates if c["Barkod"] not in active_barcodes][:limit]
-
-    if to_pause and alt_list:
-        advice = f"🔄 DEĞİŞİM ÖNERİSİ: {', '.join(to_pause)} ürünlerinin stoğu azaldı/reklam doygunluğuna ulaştı. Bunları durdurup yedekteki {len(alt_list)} yeni yıldız ürüne geçmemiz daha kârlı olur."
-        return current_active, alt_list, advice, True
-    elif alt_list:
-        advice = f"✅ Mevcut {len(current_active)} ürün sağlıklı ilerliyor. Bütçe açıldığında veya bu ürünleri dinlendirmek istediğinizde geçiş yapabileceğiniz {len(alt_list)} yeni yüksek potansiyelli ürün hazır."
-        return current_active, alt_list, advice, False
-    else:
-        advice = f"✅ Mevcut {len(current_active)} yıldız ürün mağazadaki en uygun seçenekler olarak devam ediyor."
-        return current_active, [], advice, False
-
-def run_smart_automation(trigger_source="Manuel", force_refresh_active=False):
-    if not state["running"]:
-        state["status"] = "Bot Durduruldu (Önce Başlatın)"
-        save_persistent_data(state)
-        return
-    dynamic_cpc, mode_label, day_name, time_str = calculate_dynamic_cpc(state["rules"])
-    try:
-        current_act = [] if force_refresh_active else state.get("active_products", [])
-        active_list, alt_list, advice, urgent_swap = analyze_store_and_rotation(
-            saved_supplier_id, saved_api_key, saved_api_secret, state["rules"], current_act
-        )
-        state["active_products"] = active_list
-        state["alternative_products"] = alt_list
-        state["rotation_advice"] = advice
-
-        record_action(f"7/24 Analiz ({trigger_source})", f"{day_name} {time_str}", f"TBM: {dynamic_cpc} TL | Aktif: {len(active_list)} | Yedek: {len(alt_list)}", "🔄 Değişim Önerisi" if urgent_swap else "✅ Stabil")
-        state["status"] = f"{mode_label} • Anlık TBM: {dynamic_cpc} TL"
-
-        topic = state.get("ntfy_topic", saved_ntfy)
-        if topic and (trigger_source == "Manuel" or urgent_swap):
-            push_title = "🔄 Urun Degisim Onerisi!" if urgent_swap else "Charm Ic Giyim Reklam Botu"
-            send_mobile_push(topic, push_title, f"Saat {time_str}: TBM {dynamic_cpc} TL. {advice}")
-    except Exception as e:
-        state["status"] = f"Hata: {str(e)[:60]}"
-        record_action(f"Hata ({trigger_source})", "API", str(e)[:40], "❌ Hata")
-    state["last_run"] = get_tr_now().strftime("%d.%m %H:%M")
-    save_persistent_data(state)
-
-query_params = st.query_params
-if query_params.get("auto_run") == "1":
-    run_smart_automation(trigger_source="Otomatik 7/24")
+if st.query_params.get("auto_run") == "1": run_bot("Otomatik 7/24")
 
 st.title("👑 Charm İç Giyim • Reklam Botu")
-st.caption("7/24 Akıllı Teklif, Performans & Ürün Rotasyon Merkezi")
-
-dynamic_cpc, mode_label, day_name, time_str = calculate_dynamic_cpc(state["rules"])
+cpc, mode, day, tm = get_cpc(S["rules"])
 m1, m2, m3 = st.columns(3)
-m1.metric("Sistem", "🟢 7/24 AKTİF" if state["running"] else "🔴 DURDU")
-m2.metric("Anlık TBM", f"{dynamic_cpc} TL")
-m3.metric("TR Saati", time_str)
+m1.metric("Sistem", "🟢 7/24 AKTİF" if S["running"] else "🔴 DURDU")
+m2.metric("Anlık TBM", f"{cpc} TL")
+m3.metric("TR Saati", tm)
+st.info(f"**Mod:** {mode} | **Son:** {S['last_run']} | **Durum:** {S['status']}")
+if S.get("advice"): st.warning(f"💡 **Bot Önerisi:** {S['advice']}")
 
-st.info(f"**Mod:** {mode_label} | **Son Kontrol:** {state['last_run']} | **Özet:** {state['status']}")
+b1, b2 = st.columns(2)
+if b1.button("▶️ Başlat (7/24)", use_container_width=True, type="primary"):
+    S["running"] = True; log_act("Sistem", "Bot", "Başlatıldı", "🟢 Aktif"); st.rerun()
+if b2.button("⏹️ Durdur", use_container_width=True):
+    S["running"] = False; log_act("Sistem", "Bot", "Durduruldu", "🔴 Durdu"); st.rerun()
 
+c1, c2 = st.columns(2)
+if c1.button("🔍 Tara & Öneri Üret", use_container_width=True):
+    with st.spinner("Analiz ediliyor..."): run_bot("Manuel", False)
+    st.rerun()
+if c2.button("🔄 Yeni Ürünlere Geç", use_container_width=True):
+    if S.get("backup"):
+        S["active"], S["backup"] = S["backup"], []
+        S["advice"] = "✅ Yeni ürün grubuna geçildi! Barkodları aşağıdan kopyalayın."
+        log_act("Rotasyon", "Yeni Grup", f"{len(S['active'])} ürüne geçildi", "🔄 Değişti")
+        save_data(S); st.rerun()
+    else:
+        run_bot("Manuel", True); st.rerun()
+
+if S["active"]:
+    st.success(f"⭐ Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
+    st.code("\n".join([p["Barkod"] for p in S["active"]]), language="text")
+
+if S["backup"]:
+    with st.expander(f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=True):
+        st.code("\n".join([p["Barkod"] for p in S["backup"]]), language="text")
+        st.dataframe(pd.DataFrame(S["backup"]), use_container_width=True, hide_index=True)
+
+with st.expander("📊 Performans & ROAS Kontrolü", expanded=False):
+    sp = st.number_input("Harcama (TL)", 0.0, 50000.0, 100.0, 10.0)
+    cl = st.number_input("Tıklama", 0, 50000, 30, 5)
+    rv = st.number_input("Ciro (TL)", 0.0, 200000.0, 480.0, 20.0)
+    if st.button("🧠 Karar Ver", use_container_width=True):
+        roas = round(rv / sp, 2) if sp > 0 else 0
+        dec = "🛑 DURDUR: 25+ tıklama satış yok, 'Yeni Ürünlere Geç' butonuna basın!" if (cl >= 25 and rv == 0) else (f"🚀 KÂRLI (ROAS: {roas}): Devam edin!" if roas >= S["rules"]["roas"] else f"⚠️ DÜŞÜK ROAS ({roas}): TBM düşürün veya ürün değiştirin.")
+        st.warning(dec); log_act("ROAS", f"Harcama:{sp}", f"ROAS:{roas}", dec[:30])
+
+with st.expander("🔔 Telefon Bildirim (ntfy)", expanded=False):
+    nt = st.text_input("ntfy Kanalı", value=S.get("ntfy", DEFAULT_NTFY))
+    if st.button("💾 Kaydet & Test Gönder", use_container_width=True):
+        S["ntfy"] = nt.strip(); save_data(S)
+        ok, inf = push_notify(nt, "Charm Ic Giyim Bot", "Test bildirimi basarili!")
+        st.success(f"✅ {inf}") if ok else st.error(f"❌ {inf}")
+
+with st.expander("🎯 Bütçe, Ürün & Saatlik TBM Ayarları", expanded=False):
+    S["rules"]["limit"] = st.number_input("Maksimum Ürün Sayısı", 1, 50, int(S["rules"]["limit"]), 1)
+    S["rules"]["budget"] = st.number_input("Günlük Bütçe (TL)", 50.0, 10000.0, float(S["rules"]["budget"]), 25.0)
+    S["rules"]["cpc"] = st.number_input("Standart TBM (TL)", 0.30, 20.0, float(S["rules"]["cpc"]), 0.10)
+    S["rules"]["stock"] = st.number_input("Minimum Stok", 1, 1000, int(S["rules"]["stock"]), 5)
+    S["rules"]["price"] = st.number_input("Minimum Fiyat (TL)", 20.0, 5000.0, float(S["rules"]["price"]), 10.0)
+    S["rules"]["multi"] = st.checkbox("Sadece Çoklu Paketler", value=S["rules"]["multi"])
+    S["rules"]["p_mult"] = st.number_input("🔥 Zirve Saat % (19:00-00:59)", 100, 250, int(S["rules"]["p_mult"]), 5)
+    S["rules"]["q_mult"] = st.number_input("🌙 Durgun Saat % (01:00-09:59)", 20, 100, int(S["rules"]["q_mult"]), 5)
+    if st.button("💾 Tüm Ayarları Kaydet", use_container_width=True):
+        save_data(S); st.success("Kaydedildi!"); st.rerun()
+
+st.subheader("📊 İşlem Geçmişi")
+st.dataframe(pd.DataFrame(S["history"]), use_container_width=True, hide_index=True)
+st.subheader(f"⭐ Aktif Ürünler ({len(S['active'])} Adet)")
+st.dataframe(pd.DataFrame(S["active"]), use_container_width=True, hide_index=True)
