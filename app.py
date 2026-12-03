@@ -41,11 +41,12 @@ def load_persistent_data():
         "action_history": [],
         "eligible_products": [],
         "rules": {
-            "max_daily_budget": 250.0,
+            "max_daily_budget": 200.0,
+            "max_ad_products": 5,
             "base_cpc": 1.50,
-            "min_stock": 10,
-            "min_price": 100.0,
-            "only_multipack": False,
+            "min_stock": 15,
+            "min_price": 120.0,
+            "only_multipack": True,
             "peak_start": 19,
             "peak_end": 0,
             "peak_multiplier": 125,
@@ -68,6 +69,8 @@ if "bot_state" not in st.session_state:
     st.session_state.bot_state = load_persistent_data()
 
 state = st.session_state.bot_state
+if "max_ad_products" not in state["rules"]:
+    state["rules"]["max_ad_products"] = 5
 
 def is_hour_in_range(current_h, start_h, end_h):
     if start_h <= end_h:
@@ -100,7 +103,7 @@ def record_action(action_type, target, detail, result_status):
     state["action_history"] = state["action_history"][:50]
     save_persistent_data(state)
 
-def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
+def fetch_top_trendyol_products(supplier_id, api_key, api_secret, rules):
     full_url = "https://" + "apigw." + "trendyol." + "com" + "/integration/product/sellers/" + str(supplier_id) + "/products"
     params = {"approved": "true", "onSale": "true", "size": 100}
     b64_auth = base64.b64encode(f"{api_key}:{api_secret}".encode()).decode()
@@ -110,7 +113,7 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         raise Exception(f"HTTP {resp.status_code}")
 
     items = resp.json().get("content", [])
-    eligible = []
+    candidates = []
     multipack_keywords = ["2'li", "3'lü", "4'lü", "5'li", "6'lı", "10'lu", "12'li", "paket", "set"]
 
     for item in items:
@@ -118,13 +121,31 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         barcode = item.get("barcode", "-")
         stock = int(item.get("quantity", 0))
         price = float(item.get("salePrice", 0))
+
         if stock < rules["min_stock"] or price < rules["min_price"]:
             continue
+
         is_multipack = any(kw in title.lower() for kw in multipack_keywords)
         if rules["only_multipack"] and not is_multipack:
             continue
-        eligible.append({"Ürün Adı": title[:45], "Barkod": barcode, "Stok": stock, "Fiyat (TL)": price, "Paket": "Çoklu" if is_multipack else "Tekli"})
-    return eligible, len(items)
+
+        # Akıllı Kâr ve Stok Skoru: Çoklu paket + yüksek fiyat + yüksek stok önceliklendirilir
+        score = price + (stock * 0.5) + (150 if is_multipack else 0)
+        candidates.append({
+            "score": score,
+            "Ürün Adı": title[:45],
+            "Barkod": barcode,
+            "Stok": stock,
+            "Fiyat (TL)": price,
+            "Paket": "Çoklu" if is_multipack else "Tekli"
+        })
+
+    # En yüksek puanlı yıldız ürünleri sırala ve sadece seçilen adet kadarını al
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    limit = int(rules.get("max_ad_products", 5))
+    top_selected = [{k: v for k, v in c.items() if k != "score"} for c in candidates[:limit]]
+
+    return top_selected, len(items)
 
 def run_smart_automation(trigger_source="Manuel"):
     if not state["running"]:
@@ -133,10 +154,10 @@ def run_smart_automation(trigger_source="Manuel"):
         return
     dynamic_cpc, mode_label, day_name, time_str = calculate_dynamic_cpc(state["rules"])
     try:
-        eligible, total_count = fetch_real_trendyol_products(saved_supplier_id, saved_api_key, saved_api_secret, state["rules"])
-        state["eligible_products"] = eligible
-        record_action(f"7/24 Döngü ({trigger_source})", f"{day_name} {time_str}", f"{mode_label} -> TBM: {dynamic_cpc} TL", f"✅ {len(eligible)} Ürün")
-        state["status"] = f"{mode_label} • Anlık TBM: {dynamic_cpc} TL ({len(eligible)} Barkod)" if eligible else "Uygun Ürün Bulunamadı"
+        top_products, total_count = fetch_top_trendyol_products(saved_supplier_id, saved_api_key, saved_api_secret, state["rules"])
+        state["eligible_products"] = top_products
+        record_action(f"7/24 Döngü ({trigger_source})", f"{day_name} {time_str}", f"{mode_label} -> TBM: {dynamic_cpc} TL", f"⭐ En İyi {len(top_products)} Ürün")
+        state["status"] = f"{mode_label} • Anlık TBM: {dynamic_cpc} TL (En İyi {len(top_products)} Barkod)" if top_products else "Uygun Yıldız Ürün Bulunamadı"
     except Exception as e:
         state["status"] = f"Hata: {str(e)[:60]}"
         record_action(f"Hata ({trigger_source})", "API", str(e)[:40], "❌ Hata")
@@ -169,17 +190,33 @@ if b2.button("⏹️ Botu Durdur", use_container_width=True):
     record_action("Sistem", "Bot Durumu", "Bot durduruldu", "🔴 Durdu")
     st.rerun()
 
-if st.button("⚡ Şimdi Manuel Çalıştır ve Test Et", use_container_width=True):
-    with st.spinner("Analiz ediliyor ve ürünler taranıyor..."):
+if st.button("⭐ Bütçeye Göre En İyi Yıldız Ürünleri Seç", use_container_width=True):
+    with st.spinner("En kârlı yıldız ürünler seçiliyor..."):
         run_smart_automation(trigger_source="Manuel")
     st.rerun()
 
 if state["eligible_products"]:
     barcodes_text = "\n".join([p["Barkod"] for p in state["eligible_products"]])
-    st.success(f"✅ {len(state['eligible_products'])} Barkod & Anlık **{dynamic_cpc} TL** TBM Hazır! Sağ üstten kopyalayın:")
+    st.success(f"⭐ Bütçeniz İçin Seçilen En İyi {len(state['eligible_products'])} Barkod Hazır! Sağ üstten kopyalayın:")
     st.code(barcodes_text, language="text")
 
 st.divider()
+
+with st.expander("🎯 Bütçe & Yıldız Ürün Seçim Kuralları", expanded=True):
+    max_ad_products = st.number_input("Reklam Verilecek Maksimum Ürün Sayısı (Örn: 5 veya 8)", 1, 50, int(state["rules"]["max_ad_products"]), 1)
+    max_budget = st.number_input("Günlük Toplam Reklam Bütçesi (TL)", 50.0, 10000.0, float(state["rules"]["max_daily_budget"]), 25.0)
+    min_stock = st.number_input("Minimum Stok Adedi", 1, 1000, int(state["rules"]["min_stock"]), 5)
+    min_price = st.number_input("Minimum Satış Fiyatı (TL)", 20.0, 5000.0, float(state["rules"]["min_price"]), 10.0)
+    only_multipack = st.checkbox("Sadece Çoklu Paket Ürünleri Önceliklendir (3'lü, 6'lı vb.)", value=state["rules"]["only_multipack"])
+    if st.button("💾 Bütçe ve Ürün Kurallarını Kaydet", use_container_width=True):
+        state["rules"]["max_ad_products"] = max_ad_products
+        state["rules"]["max_daily_budget"] = max_budget
+        state["rules"]["min_stock"] = min_stock
+        state["rules"]["min_price"] = min_price
+        state["rules"]["only_multipack"] = only_multipack
+        save_persistent_data(state)
+        st.success(f"Ayarlandı! Artık sadece en uygun {max_ad_products} ürün seçilecek.")
+        st.rerun()
 
 with st.expander("📈 Akıllı Saatlik TBM & Yoğun Gün Ayarları", expanded=False):
     base_cpc = st.number_input("Normal Saat Standart TBM (TL)", 0.30, 20.0, float(state["rules"]["base_cpc"]), 0.10)
@@ -188,34 +225,3 @@ with st.expander("📈 Akıllı Saatlik TBM & Yoğun Gün Ayarları", expanded=F
     peak_mult = st.number_input("🔥 Zirve Saat Teklif Yüzdesi (%)", 100, 250, int(state["rules"]["peak_multiplier"]), 5)
     quiet_start = st.number_input("🌙 Durgun Saat Başlangıç (0-23)", 0, 23, int(state["rules"]["quiet_start"]), 1)
     quiet_end = st.number_input("🌙 Durgun Saat Bitiş (0-23)", 0, 23, int(state["rules"]["quiet_end"]), 1)
-    quiet_mult = st.number_input("🌙 Durgun Saat Düşük TBM Yüzdesi (%)", 20, 100, int(state["rules"]["quiet_multiplier"]), 5)
-    peak_days = st.multiselect("Ekstra Yoğun Günler", DAYS_TR, state["rules"]["peak_days"])
-    weekend_bonus = st.number_input("Yoğun Gün Ekstra Artış (%)", 0, 50, int(state["rules"]["weekend_bonus"]), 5)
-
-    if st.button("💾 Akıllı Teklif Ayarlarını Kaydet", use_container_width=True):
-        state["rules"]["base_cpc"] = base_cpc
-        state["rules"]["peak_start"] = peak_start
-        state["rules"]["peak_end"] = peak_end
-        state["rules"]["peak_multiplier"] = peak_mult
-        state["rules"]["quiet_start"] = quiet_start
-        state["rules"]["quiet_end"] = quiet_end
-        state["rules"]["quiet_multiplier"] = quiet_mult
-        state["rules"]["peak_days"] = peak_days
-        state["rules"]["weekend_bonus"] = weekend_bonus
-        record_action("Akıllı TBM", f"Baz: {base_cpc} TL", f"Zirve: %{peak_mult} | Durgun: %{quiet_mult}", "✅ Kaydedildi")
-        st.rerun()
-
-with st.expander("⚙️ Ürün ve Bütçe Kuralları", expanded=False):
-    min_stock = st.number_input("Minimum Stok", 1, 1000, int(state["rules"]["min_stock"]), 5)
-    min_price = st.number_input("Minimum Fiyat (TL)", 20.0, 5000.0, float(state["rules"]["min_price"]), 10.0)
-    max_budget = st.number_input("Günlük Bütçe (TL)", 50.0, 10000.0, float(state["rules"]["max_daily_budget"]), 25.0)
-    only_multipack = st.checkbox("Sadece Çoklu Paketler", value=state["rules"]["only_multipack"])
-    if st.button("💾 Ürün Kurallarını Kaydet", use_container_width=True):
-        state["rules"]["min_stock"] = min_stock
-        state["rules"]["min_price"] = min_price
-        state["rules"]["max_daily_budget"] = max_budget
-        state["rules"]["only_multipack"] = only_multipack
-        save_persistent_data(state)
-        st.success("Ürün kuralları kaydedildi!")
-
-st.subheader("📊 Botun Yaptığı İşlemler (7/24 Kayıt)")
