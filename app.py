@@ -87,7 +87,6 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         barcode = item.get("barcode", "-")
         stock = int(item.get("quantity", 0))
         price = float(item.get("salePrice", 0))
-        category = item.get("categoryName", "İç Giyim")
 
         if stock < rules["min_stock"] or price < rules["min_price"]:
             continue
@@ -140,9 +139,9 @@ def attempt_auto_launch_ad(cookie_str, barcodes, budget, cpc, campaign_name):
         for ep in ad_endpoints:
             try:
                 r = session.post(ep, json=payload, timeout=15)
-                if r.status_code in:
+                if r.status_code == 200 or r.status_code == 201:
                     return True, f"Kampanya API üzerinden başarıyla oluşturuldu (Kod: {r.status_code})."
-                elif r.status_code in:
+                elif r.status_code == 401 or r.status_code == 403:
                     return False, f"Trendyol Güvenlik Duvarı / Oturum Koruması ({r.status_code}). Panelden manuel onay gerekli."
             except Exception:
                 continue
@@ -241,12 +240,12 @@ if st.button("🚀 Uygun Ürünleri Bul ve Reklamı Başlat", use_container_widt
 
 st.divider()
 
-# 1. CANLI AKSİYON İZLEME TABLOSU
 st.subheader("📊 Botun Yaptığı İşlemler (Canlı İzleme)")
 if state["action_history"]:
     st.dataframe(pd.DataFrame(state["action_history"]), use_container_width=True, hide_index=True)
 else:
     st.caption("Bot henüz bir işlem gerçekleştirmedi. Yukarıdaki butona basarak başlatabilirsiniz.")
 
-# 2. SEÇİLEN ÜRÜNLER VE HIZLI AKTARIM KUTUSU
 if state["eligible_products"]:
+    st.subheader(f"✅ Reklam İçin Seçilen Ürünler ({len(state['eligible_products'])} Adet)")
+    df = pd.DataFrame(state["eligible_products"])
