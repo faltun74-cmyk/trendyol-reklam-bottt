@@ -4,8 +4,12 @@ import requests
 import base64
 import pandas as pd
 import re
+import json
+import os
 
 st.set_page_config(page_title="Trendyol Reklam Botu", page_icon="🤖", layout="centered")
+
+LOG_FILE = "bot_history.json"
 
 def get_secret(key):
     try:
@@ -23,10 +27,16 @@ def get_tr_now():
 
 DAYS_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 
-if "bot_state" not in st.session_state:
-    st.session_state.bot_state = {
+def load_persistent_data():
+    if os.path.exists(LOG_FILE):
+        try:
+            with open(LOG_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {
         "running": True,
-        "status": "7/24 Akıllı Mod Aktif",
+        "status": "7/24 Otomatik Mod Aktif",
         "last_run": "-",
         "action_history": [],
         "eligible_products": [],
@@ -46,6 +56,16 @@ if "bot_state" not in st.session_state:
             "weekend_bonus": 10
         }
     }
+
+def save_persistent_data(data):
+    try:
+        with open(LOG_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+if "bot_state" not in st.session_state:
+    st.session_state.bot_state = load_persistent_data()
 
 state = st.session_state.bot_state
 
@@ -75,8 +95,10 @@ def calculate_dynamic_cpc(rules):
     return final_cpc, mode, day_name, now.strftime("%H:%M")
 
 def record_action(action_type, target, detail, result_status):
-    ts = get_tr_now().strftime("%H:%M:%S")
-    state["action_history"].insert(0, {"Saat": ts, "İşlem": action_type, "Hedef": target, "Detay": detail, "Sonuç": result_status})
+    ts = get_tr_now().strftime("%d.%m %H:%M")
+    state["action_history"].insert(0, {"Zaman": ts, "İşlem": action_type, "Hedef": target, "Detay": detail, "Sonuç": result_status})
+    state["action_history"] = state["action_history"][:50]
+    save_persistent_data(state)
 
 def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
     full_url = "https://" + "apigw." + "trendyol." + "com" + "/integration/product/sellers/" + str(supplier_id) + "/products"
@@ -104,19 +126,27 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
         eligible.append({"Ürün Adı": title[:45], "Barkod": barcode, "Stok": stock, "Fiyat (TL)": price, "Paket": "Çoklu" if is_multipack else "Tekli"})
     return eligible, len(items)
 
-def run_smart_automation():
+def run_smart_automation(trigger_source="Manuel"):
     if not state["running"]:
         state["status"] = "Bot Durduruldu (Önce Başlatın)"
+        save_persistent_data(state)
         return
     dynamic_cpc, mode_label, day_name, time_str = calculate_dynamic_cpc(state["rules"])
     try:
         eligible, total_count = fetch_real_trendyol_products(saved_supplier_id, saved_api_key, saved_api_secret, state["rules"])
         state["eligible_products"] = eligible
-        record_action("7/24 Akıllı Tarama", f"{day_name} {time_str}", f"{mode_label} -> TBM: {dynamic_cpc} TL", f"✅ {len(eligible)} Ürün")
+        record_action(f"7/24 Döngü ({trigger_source})", f"{day_name} {time_str}", f"{mode_label} -> TBM: {dynamic_cpc} TL", f"✅ {len(eligible)} Ürün")
         state["status"] = f"{mode_label} • Anlık TBM: {dynamic_cpc} TL ({len(eligible)} Barkod)" if eligible else "Uygun Ürün Bulunamadı"
     except Exception as e:
         state["status"] = f"Hata: {str(e)[:60]}"
-    state["last_run"] = time_str
+        record_action(f"Hata ({trigger_source})", "API", str(e)[:40], "❌ Hata")
+    state["last_run"] = get_tr_now().strftime("%d.%m %H:%M")
+    save_persistent_data(state)
+
+# OTOMATİK ZAMANLAYICI (CRON-JOB) TETİKLEME KONTROLÜ
+query_params = st.query_params
+if query_params.get("auto_run") == "1":
+    run_smart_automation(trigger_source="Otomatik 7/24")
 
 st.title("🤖 Trendyol 7/24 Akıllı Reklam Botu")
 
@@ -126,7 +156,7 @@ m1.metric("Durum", "🟢 7/24 AKTİF" if state["running"] else "🔴 DURDU")
 m2.metric("Anlık TBM", f"{dynamic_cpc} TL")
 m3.metric("TR Saati", time_str)
 
-st.info(f"**Aktif Mod:** {mode_label} | **Gün:** {day_name} | **Durum:** {state['status']}")
+st.info(f"**Aktif Mod:** {mode_label} | **Son Çalışma:** {state['last_run']} | **Durum:** {state['status']}")
 
 b1, b2 = st.columns(2)
 if b1.button("▶️ Botu Başlat (7/24)", use_container_width=True, type="primary"):
@@ -140,9 +170,9 @@ if b2.button("⏹️ Botu Durdur", use_container_width=True):
     record_action("Sistem", "Bot Durumu", "Bot durduruldu", "🔴 Durdu")
     st.rerun()
 
-if st.button("⚡ Anlık Yoğunluk Analizi Yap ve Reklamı Hazırla", use_container_width=True):
+if st.button("⚡ Şimdi Manuel Çalıştır ve Test Et", use_container_width=True):
     with st.spinner("Analiz ediliyor ve ürünler taranıyor..."):
-        run_smart_automation()
+        run_smart_automation(trigger_source="Manuel")
     st.rerun()
 
 if state["eligible_products"]:
@@ -152,7 +182,7 @@ if state["eligible_products"]:
 
 st.divider()
 
-with st.expander("📈 Akıllı Saatlik TBM & Yoğun Gün Ayarları", expanded=True):
+with st.expander("📈 Akıllı Saatlik TBM & Yoğun Gün Ayarları", expanded=False):
     base_cpc = st.number_input("Normal Saat Standart TBM (TL)", 0.30, 20.0, float(state["rules"]["base_cpc"]), 0.10)
     peak_start = st.number_input("🔥 Zirve Saat Başlangıç (0-23)", 0, 23, int(state["rules"]["peak_start"]), 1)
     peak_end = st.number_input("🔥 Zirve Saat Bitiş (0-23)", 0, 23, int(state["rules"]["peak_end"]), 1)
@@ -186,12 +216,7 @@ with st.expander("⚙️ Ürün ve Bütçe Kuralları", expanded=False):
         state["rules"]["min_price"] = min_price
         state["rules"]["max_daily_budget"] = max_budget
         state["rules"]["only_multipack"] = only_multipack
+        save_persistent_data(state)
         st.success("Ürün kuralları kaydedildi!")
 
 if state["action_history"]:
-    st.subheader("📊 Botun Yaptığı İşlemler")
-    st.dataframe(pd.DataFrame(state["action_history"]), use_container_width=True, hide_index=True)
-
-if state["eligible_products"]:
-    st.subheader(f"✅ Seçilen Ürünler ({len(state['eligible_products'])} Adet)")
-    st.dataframe(pd.DataFrame(state["eligible_products"]), use_container_width=True, hide_index=True)
