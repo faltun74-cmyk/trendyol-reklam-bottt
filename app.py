@@ -7,7 +7,7 @@ import re
 import json
 import os
 
-st.set_page_config(page_title="Trendyol Reklam Botu", page_icon="🤖", layout="centered")
+st.set_page_config(page_title="Özten İç Giyim • Reklam Botu", page_icon="👑", layout="centered")
 
 LOG_FILE = "bot_history.json"
 
@@ -38,6 +38,7 @@ def load_persistent_data():
         "running": True,
         "status": "7/24 Otomatik Mod Aktif",
         "last_run": "-",
+        "ntfy_topic": "",
         "action_history": [],
         "eligible_products": [],
         "rules": {
@@ -69,8 +70,23 @@ if "bot_state" not in st.session_state:
     st.session_state.bot_state = load_persistent_data()
 
 state = st.session_state.bot_state
+if "ntfy_topic" not in state:
+    state["ntfy_topic"] = ""
 if "max_ad_products" not in state["rules"]:
     state["rules"]["max_ad_products"] = 5
+
+def send_mobile_push(topic, title, message):
+    if not topic.strip():
+        return
+    try:
+        requests.post(
+            f"https://ntfy.sh{topic.strip()}",
+            data=message.encode("utf-8"),
+            headers={"Title": title.encode("latin-1", "ignore").decode("latin-1"), "Priority": "default"},
+            timeout=10
+        )
+    except Exception:
+        pass
 
 def is_hour_in_range(current_h, start_h, end_h):
     if start_h <= end_h:
@@ -129,7 +145,6 @@ def fetch_top_trendyol_products(supplier_id, api_key, api_secret, rules):
         if rules["only_multipack"] and not is_multipack:
             continue
 
-        # Akıllı Kâr ve Stok Skoru: Çoklu paket + yüksek fiyat + yüksek stok önceliklendirilir
         score = price + (stock * 0.5) + (150 if is_multipack else 0)
         candidates.append({
             "score": score,
@@ -140,7 +155,6 @@ def fetch_top_trendyol_products(supplier_id, api_key, api_secret, rules):
             "Paket": "Çoklu" if is_multipack else "Tekli"
         })
 
-    # En yüksek puanlı yıldız ürünleri sırala ve sadece seçilen adet kadarını al
     candidates.sort(key=lambda x: x["score"], reverse=True)
     limit = int(rules.get("max_ad_products", 5))
     top_selected = [{k: v for k, v in c.items() if k != "score"} for c in candidates[:limit]]
@@ -158,6 +172,13 @@ def run_smart_automation(trigger_source="Manuel"):
         state["eligible_products"] = top_products
         record_action(f"7/24 Döngü ({trigger_source})", f"{day_name} {time_str}", f"{mode_label} -> TBM: {dynamic_cpc} TL", f"⭐ En İyi {len(top_products)} Ürün")
         state["status"] = f"{mode_label} • Anlık TBM: {dynamic_cpc} TL (En İyi {len(top_products)} Barkod)" if top_products else "Uygun Yıldız Ürün Bulunamadı"
+
+        if state.get("ntfy_topic"):
+            send_mobile_push(
+                state["ntfy_topic"],
+                "Ozten Ic Giyim Reklam Botu",
+                f"Saat {time_str} ({day_name}): {mode_label} aktif. Onerilen TBM: {dynamic_cpc} TL | Secilen Urun: {len(top_products)} adet."
+            )
     except Exception as e:
         state["status"] = f"Hata: {str(e)[:60]}"
         record_action(f"Hata ({trigger_source})", "API", str(e)[:40], "❌ Hata")
@@ -168,15 +189,16 @@ query_params = st.query_params
 if query_params.get("auto_run") == "1":
     run_smart_automation(trigger_source="Otomatik 7/24")
 
-st.title("🤖 Trendyol 7/24 Akıllı Reklam Botu")
+st.title("👑 Özten İç Giyim • Reklam Botu")
+st.caption("7/24 Akıllı Teklif & Yıldız Ürün Yönetim Merkezi")
 
 dynamic_cpc, mode_label, day_name, time_str = calculate_dynamic_cpc(state["rules"])
 m1, m2, m3 = st.columns(3)
-m1.metric("Durum", "🟢 7/24 AKTİF" if state["running"] else "🔴 DURDU")
+m1.metric("Sistem", "🟢 7/24 AKTİF" if state["running"] else "🔴 DURDU")
 m2.metric("Anlık TBM", f"{dynamic_cpc} TL")
 m3.metric("TR Saati", time_str)
 
-st.info(f"**Aktif Mod:** {mode_label} | **Son Çalışma:** {state['last_run']} | **Durum:** {state['status']}")
+st.info(f"**Mod:** {mode_label} | **Son Kontrol:** {state['last_run']} | **Özet:** {state['status']}")
 
 b1, b2 = st.columns(2)
 if b1.button("▶️ Botu Başlat (7/24)", use_container_width=True, type="primary"):
@@ -190,38 +212,31 @@ if b2.button("⏹️ Botu Durdur", use_container_width=True):
     record_action("Sistem", "Bot Durumu", "Bot durduruldu", "🔴 Durdu")
     st.rerun()
 
-if st.button("⭐ Bütçeye Göre En İyi Yıldız Ürünleri Seç", use_container_width=True):
+if st.button("⭐ Bütçeye Göre Yıldız Ürünleri Seç ve Analiz Et", use_container_width=True):
     with st.spinner("En kârlı yıldız ürünler seçiliyor..."):
         run_smart_automation(trigger_source="Manuel")
     st.rerun()
 
 if state["eligible_products"]:
     barcodes_text = "\n".join([p["Barkod"] for p in state["eligible_products"]])
-    st.success(f"⭐ Bütçeniz İçin Seçilen En İyi {len(state['eligible_products'])} Barkod Hazır! Sağ üstten kopyalayın:")
+    st.success(f"⭐ En Kârlı {len(state['eligible_products'])} Barkod & **{dynamic_cpc} TL** TBM Hazır! Sağ üstten kopyalayın:")
     st.code(barcodes_text, language="text")
 
 st.divider()
 
-with st.expander("🎯 Bütçe & Yıldız Ürün Seçim Kuralları", expanded=True):
-    max_ad_products = st.number_input("Reklam Verilecek Maksimum Ürün Sayısı (Örn: 5 veya 8)", 1, 50, int(state["rules"]["max_ad_products"]), 1)
+with st.expander("🔔 Telefon Bildirim Ayarı (Telegram Olmadan)", expanded=False):
+    ntfy_input = st.text_input("ntfy Kanal Adınız (Örn: ozten_bot_2026)", value=state.get("ntfy_topic", ""))
+    if st.button("💾 Bildirim Kanalını Kaydet ve Test Bildirimi Gönder", use_container_width=True):
+        state["ntfy_topic"] = ntfy_input.strip()
+        save_persistent_data(state)
+        if ntfy_input.strip():
+            send_mobile_push(ntfy_input.strip(), "Ozten Ic Giyim Bot", "Bildirim baglantisi basariyla kuruldu!")
+            st.success("Kanal kaydedildi ve telefonunuza test bildirimi gönderildi!")
+        else:
+            st.warning("Kanal adı boş bırakıldı, bildirimler kapalı.")
+
+with st.expander("🎯 Bütçe & Yıldız Ürün Seçim Kuralları", expanded=False):
+    max_ad_products = st.number_input("Reklam Verilecek Maksimum Ürün Sayısı", 1, 50, int(state["rules"]["max_ad_products"]), 1)
     max_budget = st.number_input("Günlük Toplam Reklam Bütçesi (TL)", 50.0, 10000.0, float(state["rules"]["max_daily_budget"]), 25.0)
     min_stock = st.number_input("Minimum Stok Adedi", 1, 1000, int(state["rules"]["min_stock"]), 5)
     min_price = st.number_input("Minimum Satış Fiyatı (TL)", 20.0, 5000.0, float(state["rules"]["min_price"]), 10.0)
-    only_multipack = st.checkbox("Sadece Çoklu Paket Ürünleri Önceliklendir (3'lü, 6'lı vb.)", value=state["rules"]["only_multipack"])
-    if st.button("💾 Bütçe ve Ürün Kurallarını Kaydet", use_container_width=True):
-        state["rules"]["max_ad_products"] = max_ad_products
-        state["rules"]["max_daily_budget"] = max_budget
-        state["rules"]["min_stock"] = min_stock
-        state["rules"]["min_price"] = min_price
-        state["rules"]["only_multipack"] = only_multipack
-        save_persistent_data(state)
-        st.success(f"Ayarlandı! Artık sadece en uygun {max_ad_products} ürün seçilecek.")
-        st.rerun()
-
-with st.expander("📈 Akıllı Saatlik TBM & Yoğun Gün Ayarları", expanded=False):
-    base_cpc = st.number_input("Normal Saat Standart TBM (TL)", 0.30, 20.0, float(state["rules"]["base_cpc"]), 0.10)
-    peak_start = st.number_input("🔥 Zirve Saat Başlangıç (0-23)", 0, 23, int(state["rules"]["peak_start"]), 1)
-    peak_end = st.number_input("🔥 Zirve Saat Bitiş (0-23)", 0, 23, int(state["rules"]["peak_end"]), 1)
-    peak_mult = st.number_input("🔥 Zirve Saat Teklif Yüzdesi (%)", 100, 250, int(state["rules"]["peak_multiplier"]), 5)
-    quiet_start = st.number_input("🌙 Durgun Saat Başlangıç (0-23)", 0, 23, int(state["rules"]["quiet_start"]), 1)
-    quiet_end = st.number_input("🌙 Durgun Saat Bitiş (0-23)", 0, 23, int(state["rules"]["quiet_end"]), 1)
