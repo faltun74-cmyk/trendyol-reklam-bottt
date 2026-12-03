@@ -1,6 +1,5 @@
 import streamlit as st
 from datetime import datetime
-from google import genai
 import json
 import requests
 import base64
@@ -15,7 +14,6 @@ def get_secret(key):
     except Exception:
         return ""
 
-saved_gemini = get_secret("GEMINI_API_KEY")
 saved_cookie = get_secret("TRENDYOL_COOKIE")
 raw_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
 saved_supplier_id = "".join(re.findall(r"\d+", raw_supplier_id))
@@ -209,6 +207,13 @@ with col3:
 
 st.info(f"**Anlık Durum:** {state['status']}")
 
+# KOPYALAMA KUTUSU EN TEPEYE ALINDI
+if state["eligible_products"]:
+    barcodes_text = "\n".join([p["Barkod"] for p in state["eligible_products"]])
+    st.subheader("📋 Tek Tıkla Kopyalanacak Hazır Barkodlar")
+    st.caption("Sağ üst köşedeki kopyala simgesine dokunup tüm barkodları tek seferde alabilirsiniz:")
+    st.code(barcodes_text, language="text")
+
 st.divider()
 
 with st.expander("⚙️ Reklam Kuralları ve Teklif Ayarları", expanded=True):
@@ -243,8 +248,3 @@ st.subheader("📊 Botun Yaptığı İşlemler (Canlı İzleme)")
 if state["action_history"]:
     st.dataframe(pd.DataFrame(state["action_history"]), use_container_width=True, hide_index=True)
 else:
-    st.caption("Bot henüz bir işlem gerçekleştirmedi. Yukarıdaki butona basarak başlatabilirsiniz.")
-
-if state["eligible_products"]:
-    barcodes_text = "\n".join([p["Barkod"] for p in state["eligible_products"]])
-    st.subheader("📋 Tek Tıkla Kopyalanacak Hazır Barkodlar")
