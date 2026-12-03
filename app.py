@@ -7,7 +7,7 @@ import re
 import json
 import os
 
-st.set_page_config(page_title="Özten İç Giyim • Reklam Botu", page_icon="👑", layout="centered")
+st.set_page_config(page_title="Charm İç Giyim • Reklam Botu", page_icon="👑", layout="centered")
 
 LOG_FILE = "bot_history.json"
 
@@ -21,6 +21,7 @@ raw_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
 saved_supplier_id = "".join(re.findall(r"\d+", raw_supplier_id))
 saved_api_key = get_secret("TRENDYOL_API_KEY")
 saved_api_secret = get_secret("TRENDYOL_API_SECRET")
+saved_ntfy = get_secret("NTFY_TOPIC") or "charm_icgiyim_trendyol_reklam"
 
 def get_tr_now():
     return datetime.now(timezone(timedelta(hours=3)))
@@ -38,7 +39,7 @@ def load_persistent_data():
         "running": True,
         "status": "7/24 Otomatik Mod Aktif",
         "last_run": "-",
-        "ntfy_topic": "",
+        "ntfy_topic": saved_ntfy,
         "action_history": [],
         "eligible_products": [],
         "rules": {
@@ -70,23 +71,31 @@ if "bot_state" not in st.session_state:
     st.session_state.bot_state = load_persistent_data()
 
 state = st.session_state.bot_state
-if "ntfy_topic" not in state:
-    state["ntfy_topic"] = ""
-if "max_ad_products" not in state["rules"]:
-    state["rules"]["max_ad_products"] = 5
+if not state.get("ntfy_topic"):
+    state["ntfy_topic"] = saved_ntfy
 
 def send_mobile_push(topic, title, message):
-    if not topic.strip():
-        return
+    clean_topic = topic.strip()
+    if not clean_topic:
+        return False, "Kanal adı boş."
     try:
-        requests.post(
-            f"https://ntfy.sh{topic.strip()}",
-            data=message.encode("utf-8"),
-            headers={"Title": title.encode("latin-1", "ignore").decode("latin-1"), "Priority": "default"},
-            timeout=10
+        payload = {
+            "topic": clean_topic,
+            "title": title,
+            "message": message,
+            "priority": 4
+        }
+        r = requests.post(
+            "https://ntfy.sh",
+            json=payload,
+            headers={"User-Agent": "CharmIcGiyimBot/1.0"},
+            timeout=15
         )
-    except Exception:
-        pass
+        if r.status_code == 200:
+            return True, "Başarılı (HTTP 200)"
+        return False, f"HTTP {r.status_code}: {r.text[:100]}"
+    except Exception as e:
+        return False, f"Bağlantı Hatası: {str(e)[:100]}"
 
 def is_hour_in_range(current_h, start_h, end_h):
     if start_h <= end_h:
@@ -158,7 +167,6 @@ def fetch_top_trendyol_products(supplier_id, api_key, api_secret, rules):
     candidates.sort(key=lambda x: x["score"], reverse=True)
     limit = int(rules.get("max_ad_products", 5))
     top_selected = [{k: v for k, v in c.items() if k != "score"} for c in candidates[:limit]]
-
     return top_selected, len(items)
 
 def run_smart_automation(trigger_source="Manuel"):
@@ -173,11 +181,12 @@ def run_smart_automation(trigger_source="Manuel"):
         record_action(f"7/24 Döngü ({trigger_source})", f"{day_name} {time_str}", f"{mode_label} -> TBM: {dynamic_cpc} TL", f"⭐ En İyi {len(top_products)} Ürün")
         state["status"] = f"{mode_label} • Anlık TBM: {dynamic_cpc} TL (En İyi {len(top_products)} Barkod)" if top_products else "Uygun Yıldız Ürün Bulunamadı"
 
-        if state.get("ntfy_topic"):
+        topic = state.get("ntfy_topic", saved_ntfy)
+        if topic:
             send_mobile_push(
-                state["ntfy_topic"],
-                "Ozten Ic Giyim Reklam Botu",
-                f"Saat {time_str} ({day_name}): {mode_label} aktif. Onerilen TBM: {dynamic_cpc} TL | Secilen Urun: {len(top_products)} adet."
+                topic,
+                "Charm Ic Giyim Reklam Botu",
+                f"Saat {time_str} ({day_name}): Anlik TBM {dynamic_cpc} TL | Secilen Urun: {len(top_products)} adet."
             )
     except Exception as e:
         state["status"] = f"Hata: {str(e)[:60]}"
@@ -189,7 +198,7 @@ query_params = st.query_params
 if query_params.get("auto_run") == "1":
     run_smart_automation(trigger_source="Otomatik 7/24")
 
-st.title("👑 Özten İç Giyim • Reklam Botu")
+st.title("👑 Charm İç Giyim • Reklam Botu")
 st.caption("7/24 Akıllı Teklif & Yıldız Ürün Yönetim Merkezi")
 
 dynamic_cpc, mode_label, day_name, time_str = calculate_dynamic_cpc(state["rules"])
@@ -224,19 +233,17 @@ if state["eligible_products"]:
 
 st.divider()
 
-with st.expander("🔔 Telefon Bildirim Ayarı (Telegram Olmadan)", expanded=False):
-    ntfy_input = st.text_input("ntfy Kanal Adınız (Örn: ozten_bot_2026)", value=state.get("ntfy_topic", ""))
-    if st.button("💾 Bildirim Kanalını Kaydet ve Test Bildirimi Gönder", use_container_width=True):
+with st.expander("🔔 Telefon Bildirim Ayarı (ntfy)", expanded=True):
+    ntfy_input = st.text_input("ntfy Kanal Adınız", value=state.get("ntfy_topic", "charm_icgiyim_trendyol_reklam"))
+    if st.button("💾 Bildirimi Kaydet ve Test Mesajı Gönder", use_container_width=True):
         state["ntfy_topic"] = ntfy_input.strip()
         save_persistent_data(state)
-        if ntfy_input.strip():
-            send_mobile_push(ntfy_input.strip(), "Ozten Ic Giyim Bot", "Bildirim baglantisi basariyla kuruldu!")
-            st.success("Kanal kaydedildi ve telefonunuza test bildirimi gönderildi!")
+        ok, info = send_mobile_push(ntfy_input.strip(), "Charm Ic Giyim Bot", "Test bildirimi basariyla ulasti!")
+        if ok:
+            st.success(f"✅ {info} - Bildirim ntfy uygulamanıza düştü!")
         else:
-            st.warning("Kanal adı boş bırakıldı, bildirimler kapalı.")
+            st.error(f"❌ Gönderim Hatası: {info}")
 
 with st.expander("🎯 Bütçe & Yıldız Ürün Seçim Kuralları", expanded=False):
     max_ad_products = st.number_input("Reklam Verilecek Maksimum Ürün Sayısı", 1, 50, int(state["rules"]["max_ad_products"]), 1)
     max_budget = st.number_input("Günlük Toplam Reklam Bütçesi (TL)", 50.0, 10000.0, float(state["rules"]["max_daily_budget"]), 25.0)
-    min_stock = st.number_input("Minimum Stok Adedi", 1, 1000, int(state["rules"]["min_stock"]), 5)
-    min_price = st.number_input("Minimum Satış Fiyatı (TL)", 20.0, 5000.0, float(state["rules"]["min_price"]), 10.0)
