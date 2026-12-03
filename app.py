@@ -143,7 +143,6 @@ def run_smart_automation(trigger_source="Manuel"):
     state["last_run"] = get_tr_now().strftime("%d.%m %H:%M")
     save_persistent_data(state)
 
-# OTOMATİK ZAMANLAYICI (CRON-JOB) TETİKLEME KONTROLÜ
 query_params = st.query_params
 if query_params.get("auto_run") == "1":
     run_smart_automation(trigger_source="Otomatik 7/24")
@@ -219,4 +218,4 @@ with st.expander("⚙️ Ürün ve Bütçe Kuralları", expanded=False):
         save_persistent_data(state)
         st.success("Ürün kuralları kaydedildi!")
 
-if state["action_history"]:
+st.subheader("📊 Botun Yaptığı İşlemler (7/24 Kayıt)")
