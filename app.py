@@ -1,6 +1,5 @@
 import streamlit as st
 from datetime import datetime
-import json
 import requests
 import base64
 import pandas as pd
@@ -14,7 +13,6 @@ def get_secret(key):
     except Exception:
         return ""
 
-saved_cookie = get_secret("TRENDYOL_COOKIE")
 raw_supplier_id = get_secret("TRENDYOL_SUPPLIER_ID")
 saved_supplier_id = "".join(re.findall(r"\d+", raw_supplier_id))
 saved_api_key = get_secret("TRENDYOL_API_KEY")
@@ -22,10 +20,8 @@ saved_api_secret = get_secret("TRENDYOL_API_SECRET")
 
 if "bot_state" not in st.session_state:
     st.session_state.bot_state = {
-        "running": False,
-        "status": "Beklemede",
-        "last_run": "Henüz çalışmadı",
-        "logs": [],
+        "status": "Hazır",
+        "last_run": "-",
         "action_history": [],
         "eligible_products": [],
         "rules": {
@@ -38,11 +34,6 @@ if "bot_state" not in st.session_state:
     }
 
 state = st.session_state.bot_state
-
-def add_log(msg):
-    ts = datetime.now().strftime("%H:%M:%S")
-    state["logs"].insert(0, f"[{ts}] {msg}")
-    state["logs"] = state["logs"][:30]
 
 def record_action(action_type, target, detail, result_status):
     ts = datetime.now().strftime("%H:%M:%S")
@@ -95,8 +86,6 @@ def fetch_real_trendyol_products(supplier_id, api_key, api_secret, rules):
     return eligible, len(items)
 
 def run_full_automation():
-    state["status"] = "Uygun Ürünler Taranıyor..."
-    add_log("Mağaza ürünleri kurallara göre taranıyor...")
     try:
         eligible, total_count = fetch_real_trendyol_products(
             saved_supplier_id, saved_api_key, saved_api_secret, state["rules"]
@@ -105,26 +94,29 @@ def run_full_automation():
         record_action("Ürün Taraması", f"{total_count} Ürün", f"Min Stok: {state['rules']['min_stock']}", f"✅ {len(eligible)} Uygun")
         if eligible:
             camp_name = f"OTO-ICGIYIM-{datetime.now().strftime('%d%m-%H%M')}"
-            record_action("Reklam Hazırlığı", camp_name, f"{len(eligible)} Barkod | Bütçe: {state['rules']['max_daily_budget']} TL", "📋 Kopyalamaya Hazır")
-            state["status"] = f"{len(eligible)} Uygun Ürün Hazır!"
-            add_log(f"{len(eligible)} adet uygun ürün bulundu ve barkod listesi hazırlandı.")
+            record_action("Reklam Hazırlığı", camp_name, f"{len(eligible)} Barkod | Bütçe: {state['rules']['max_daily_budget']} TL", "📋 Hazır")
+            state["status"] = f"{len(eligible)} Uygun Barkod Hazırlandı!"
         else:
             state["status"] = "Uygun Ürün Bulunamadı"
-            add_log("Kriterlere uyan ürün bulunamadı.")
     except Exception as e:
-        state["status"] = "Hata Oluştu"
-        add_log(f"Hata: {str(e)[:80]}")
+        state["status"] = f"Hata: {str(e)[:60]}"
     state["last_run"] = datetime.now().strftime("%H:%M:%S")
 
 st.title("🤖 Trendyol Reklam Botu")
 st.info(f"**Durum:** {state['status']} (Son: {state['last_run']})")
 
+if st.button("🚀 Uygun Ürünleri Bul ve Barkodları Hazırla", use_container_width=True, type="primary"):
+    with st.spinner("Taranıyor..."):
+        run_full_automation()
+    st.rerun()
+
+# BARKOD KOPYALAMA ALANI DOĞRUDAN BUTONUN HEMEN ALTINDA AÇILIR
 if state["eligible_products"]:
     barcodes_text = "\n".join([p["Barkod"] for p in state["eligible_products"]])
-    st.subheader("📋 Tek Tıkla Kopyalanacak Hazır Barkodlar")
+    st.success(f"✅ {len(state['eligible_products'])} Uygun Barkod Hazır! Aşağıdaki kutunun sağ üstündeki kopyala simgesine basın:")
     st.code(barcodes_text, language="text")
 
-with st.expander("⚙️ Reklam Kuralları", expanded=True):
+with st.expander("⚙️ Reklam Kurallarını Düzenle (Tıklayıp Açın)", expanded=False):
     c1, c2 = st.columns(2)
     with c1:
         min_stock = st.number_input("Minimum Stok", min_value=1, max_value=1000, value=int(state["rules"]["min_stock"]), step=5)
@@ -141,11 +133,6 @@ with st.expander("⚙️ Reklam Kuralları", expanded=True):
         state["rules"]["only_multipack"] = only_multipack
         st.success("Kaydedildi!")
 
-if st.button("🚀 Uygun Ürünleri Bul ve Reklamı Hazırla", use_container_width=True, type="primary"):
-    with st.spinner("Taranıyor..."):
-        run_full_automation()
-    st.rerun()
-
 if state["action_history"]:
     st.subheader("📊 Botun Yaptığı İşlemler")
     st.dataframe(pd.DataFrame(state["action_history"]), use_container_width=True, hide_index=True)
@@ -153,8 +140,3 @@ if state["action_history"]:
 if state["eligible_products"]:
     st.subheader(f"✅ Seçilen Ürünler ({len(state['eligible_products'])} Adet)")
     st.dataframe(pd.DataFrame(state["eligible_products"]), use_container_width=True, hide_index=True)
-
-if state["logs"]:
-    st.subheader("📜 Sistem Günlüğü")
-    for log in state["logs"]:
-        st.info(log)
