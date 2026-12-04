@@ -11,7 +11,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install playwright requests && playwright install chromium
+      - run: pip install playwright playwright-stealth requests && playwright install chromium
       - env:
           TRENDYOL_COOKIE: ${{ secrets.TRENDYOL_COOKIE }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
