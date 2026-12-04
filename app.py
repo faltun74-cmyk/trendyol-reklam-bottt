@@ -3,7 +3,7 @@ from datetime import datetime, timezone, timedelta
 import requests, base64, pandas as pd, re, json, os
 
 st.set_page_config(page_title="Charm İç Giyim • Reklam Botu", page_icon="👑", layout="centered")
-LOG_FILE = "bot_v2.json"
+LOG_FILE = "bot_v3.json"
 
 def get_secret(k):
     try: return str(st.secrets.get(k, "")).strip()
@@ -24,10 +24,10 @@ def load_data():
         except: pass
     return {
         "running": True, "status": "7/24 Aktif", "last_run": "-", "ntfy": DEFAULT_NTFY,
-        "history": [], "active": [], "backup": [], "advice": "",
-        "rules": {"budget": 200.0, "limit": 5, "roas": 4.5, "cpc": 1.50, "stock": 15, "price": 120.0, "multi": True,
-                  "p_start": 19, "p_end": 0, "p_mult": 125, "q_start": 1, "q_end": 9, "q_mult": 60,
-                  "p_days": ["Cuma", "Cumartesi", "Pazar"], "w_bonus": 10}
+        "total_scanned": 0, "history": [], "active": [], "backup": [], "advice": "",
+        "rules": {"budget": 200.0, "limit": 5, "roas": 4.5, "cpc": 3.27, "stock": 15, "price": 150.0, "multi": False,
+                  "p_start": 19, "p_end": 0, "p_mult": 115, "q_start": 1, "q_end": 9, "q_mult": 100,
+                  "p_days": ["Cuma", "Cumartesi", "Pazar"], "w_bonus": 5}
     }
 
 def save_data(d):
@@ -54,50 +54,68 @@ def get_cpc(r):
     elif in_quiet: mode, mult = "🌙 Durgun Saat", r["q_mult"] / 100.0
     else: mode, mult = "⚡ Normal Saat", 1.0
     bonus = (r["w_bonus"] / 100.0) if d in r["p_days"] else 0.0
-    return max(0.30, round(base * (mult + bonus), 2)), mode, d, now.strftime("%H:%M")
+    return max(base, round(base * (mult + bonus), 2)), mode, d, now.strftime("%H:%M")
 
 def log_act(act, tgt, det, res):
     S["history"].insert(0, {"Zaman": get_now().strftime("%d.%m %H:%M"), "İşlem": act, "Hedef": tgt, "Detay": det, "Sonuç": res})
     S["history"] = S["history"][:40]
     save_data(S)
 
+def fetch_all_store_items():
+    base_url = "https://" + "apigw." + "trendyol." + "com" + f"/integration/product/sellers/{SUPPLIER_ID}/products"
+    auth = base64.b64encode(f"{API_KEY}:{API_SECRET}".encode()).decode()
+    headers = {"Authorization": f"Basic {auth}", "User-Agent": f"{SUPPLIER_ID} - SelfIntegration"}
+    all_items = []
+    page = 0
+    while page < 15:
+        resp = requests.get(base_url, headers=headers, params={"approved": "true", "onSale": "true", "size": 100, "page": page}, timeout=20)
+        if resp.status_code != 200:
+            if page == 0: raise Exception(f"HTTP {resp.status_code}")
+            break
+        data = resp.json()
+        content = data.get("content", [])
+        if not content: break
+        all_items.extend(content)
+        if page + 1 >= data.get("totalPages", 1): break
+        page += 1
+    return all_items
+
 def run_bot(src="Manuel", reset_active=False):
     if not S["running"]:
         S["status"] = "Durduruldu"; save_data(S); return
     cpc, mode, day, tm = get_cpc(S["rules"])
     try:
-        url = "https://" + "apigw." + "trendyol." + "com" + f"/integration/product/sellers/{SUPPLIER_ID}/products"
-        auth = base64.b64encode(f"{API_KEY}:{API_SECRET}".encode()).decode()
-        resp = requests.get(url, headers={"Authorization": f"Basic {auth}", "User-Agent": f"{SUPPLIER_ID} - SelfIntegration"}, params={"approved": "true", "onSale": "true", "size": 100}, timeout=20)
-        if resp.status_code != 200: raise Exception(f"HTTP {resp.status_code}")
-        items = resp.json().get("content", [])
+        items = fetch_all_store_items()
+        S["total_scanned"] = len(items)
         cands, stocks = [], {}
         kws = ["2'li", "3'lü", "4'lü", "5'li", "6'lı", "10'lu", "12'li", "paket", "set"]
         for it in items:
             t, b, st_q, pr = it.get("title", ""), it.get("barcode", "-"), int(it.get("quantity", 0)), float(it.get("salePrice", 0))
+            cat = it.get("categoryName", "-")
             stocks[b] = st_q
             if st_q < S["rules"]["stock"] or pr < S["rules"]["price"]: continue
             is_m = any(k in t.lower() for k in kws)
             if S["rules"]["multi"] and not is_m: continue
-            cands.append({"sc": pr + st_q * 0.5 + (150 if is_m else 0), "Ürün": t[:40], "Barkod": b, "Stok": st_q, "Fiyat": pr, "Tip": "Çoklu" if is_m else "Tekli"})
+            score = (pr * 1.2) + (st_q * 0.4) + (120 if is_m else 0)
+            cands.append({"sc": score, "Ürün": t[:38], "Kategori": cat[:20], "Barkod": b, "Stok": st_q, "Fiyat": pr})
         cands.sort(key=lambda x: x["sc"], reverse=True)
         clean = [{k: v for k, v in c.items() if k != "sc"} for c in cands]
         lim = int(S["rules"]["limit"])
         cur = [] if reset_active else S.get("active", [])
         if not cur:
             S["active"], S["backup"] = clean[:lim], clean[lim:lim*2]
-            S["advice"] = f"En kârlı {len(S['active'])} yıldız ürün seçildi. Yedekte {len(S['backup'])} alternatif ürün hazır."
+            S["advice"] = f"Mağazadaki TÜM {len(items)} ürün incelendi! Kriterlere uyan {len(clean)} aday arasından en kârlı {len(S['active'])} ürün seçildi."
             swap = False
         else:
             act_b = {p["Barkod"] for p in cur}
             low = [p["Ürün"][:20] for p in cur if stocks.get(p["Barkod"], 0) < S["rules"]["stock"]]
             S["backup"] = [c for c in clean if c["Barkod"] not in act_b][:lim]
             swap = bool(low and S["backup"])
-            S["advice"] = f"🔄 DEĞİŞİM ÖNERİSİ: {', '.join(low)} stoğu azaldı. Durdurup yedekteki {len(S['backup'])} yeni ürüne geçin!" if swap else f"✅ Mevcut {len(cur)} ürün sağlıklı. Geçiş için {len(S['backup'])} yedek ürün hazır."
-        S["status"] = f"{mode} • TBM: {cpc} TL"
-        log_act(f"7/24 ({src})", f"{day} {tm}", f"TBM: {cpc} TL", "🔄 Değişim Önerisi" if swap else "✅ Güncel")
+            S["advice"] = f"🔄 DEĞİŞİM ÖNERİSİ: {', '.join(low)} stoğu azaldı. Durdurup yedekteki {len(S['backup'])} yeni ürüne geçin!" if swap else f"✅ Tüm {len(items)} ürün tarandı. Mevcut {len(cur)} ürün sağlıklı, {len(S['backup'])} yedek hazır."
+        S["status"] = f"{mode} • TBM: {cpc} TL ({len(items)} Ürün Tarandı)"
+        log_act(f"Tam Tarama ({src})", f"{len(items)} Ürün", f"TBM: {cpc} TL", "🔄 Değişim Önerisi" if swap else f"⭐ {len(S['active'])} Seçildi")
         if S.get("ntfy") and (src == "Manuel" or swap):
-            push_notify(S["ntfy"], "Charm Ic Giyim Bot", f"{tm}: TBM {cpc} TL. {S['advice']}")
+            push_notify(S["ntfy"], "Charm Ic Giyim Bot", f"{tm}: {len(items)} urun tarandi. TBM {cpc} TL. {S['advice']}")
     except Exception as e:
         S["status"] = f"Hata: {str(e)[:50]}"
     S["last_run"] = get_now().strftime("%d.%m %H:%M")
@@ -108,7 +126,7 @@ if st.query_params.get("auto_run") == "1": run_bot("Otomatik 7/24")
 st.title("👑 Charm İç Giyim • Reklam Botu")
 cpc, mode, day, tm = get_cpc(S["rules"])
 m1, m2, m3 = st.columns(3)
-m1.metric("Sistem", "🟢 7/24 AKTİF" if S["running"] else "🔴 DURDU")
+m1.metric("Taranan Ürün", S.get("total_scanned", 0))
 m2.metric("Anlık TBM", f"{cpc} TL")
 m3.metric("TR Saati", tm)
 st.info(f"**Mod:** {mode} | **Son:** {S['last_run']} | **Durum:** {S['status']}")
@@ -121,8 +139,8 @@ if b2.button("⏹️ Durdur", use_container_width=True):
     S["running"] = False; log_act("Sistem", "Bot", "Durduruldu", "🔴 Durdu"); st.rerun()
 
 c1, c2 = st.columns(2)
-if c1.button("🔍 Tara & Öneri Üret", use_container_width=True):
-    with st.spinner("Analiz ediliyor..."): run_bot("Manuel", False)
+if c1.button("🔍 Tüm Mağazayı Tara & Öner", use_container_width=True):
+    with st.spinner("Mağazadaki tüm sayfalar taranıyor..."): run_bot("Manuel", False)
     st.rerun()
 if c2.button("🔄 Yeni Ürünlere Geç", use_container_width=True):
     if S.get("backup"):
@@ -131,10 +149,11 @@ if c2.button("🔄 Yeni Ürünlere Geç", use_container_width=True):
         log_act("Rotasyon", "Yeni Grup", f"{len(S['active'])} ürüne geçildi", "🔄 Değişti")
         save_data(S); st.rerun()
     else:
-        run_bot("Manuel", True); st.rerun()
+        with st.spinner("Yeni ürünler aranıyor..."): run_bot("Manuel", True)
+        st.rerun()
 
 if S["active"]:
-    st.success(f"⭐ Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
+    st.success(f"⭐ Aktif {len(S['active'])} Barkod (Önerilen TBM: **{cpc} TL**):")
     st.code("\n".join([p["Barkod"] for p in S["active"]]), language="text")
 
 if S["backup"]:
@@ -161,16 +180,6 @@ with st.expander("🔔 Telefon Bildirim (ntfy)", expanded=False):
 with st.expander("🎯 Bütçe, Ürün & Saatlik TBM Ayarları", expanded=False):
     S["rules"]["limit"] = st.number_input("Maksimum Ürün Sayısı", 1, 50, int(S["rules"]["limit"]), 1)
     S["rules"]["budget"] = st.number_input("Günlük Bütçe (TL)", 50.0, 10000.0, float(S["rules"]["budget"]), 25.0)
-    S["rules"]["cpc"] = st.number_input("Standart TBM (TL)", 0.30, 20.0, float(S["rules"]["cpc"]), 0.10)
+    S["rules"]["cpc"] = st.number_input("Taban TBM (TL)", 0.30, 20.0, float(S["rules"]["cpc"]), 0.10)
     S["rules"]["stock"] = st.number_input("Minimum Stok", 1, 1000, int(S["rules"]["stock"]), 5)
     S["rules"]["price"] = st.number_input("Minimum Fiyat (TL)", 20.0, 5000.0, float(S["rules"]["price"]), 10.0)
-    S["rules"]["multi"] = st.checkbox("Sadece Çoklu Paketler", value=S["rules"]["multi"])
-    S["rules"]["p_mult"] = st.number_input("🔥 Zirve Saat % (19:00-00:59)", 100, 250, int(S["rules"]["p_mult"]), 5)
-    S["rules"]["q_mult"] = st.number_input("🌙 Durgun Saat % (01:00-09:59)", 20, 100, int(S["rules"]["q_mult"]), 5)
-    if st.button("💾 Tüm Ayarları Kaydet", use_container_width=True):
-        save_data(S); st.success("Kaydedildi!"); st.rerun()
-
-st.subheader("📊 İşlem Geçmişi")
-st.dataframe(pd.DataFrame(S["history"]), use_container_width=True, hide_index=True)
-st.subheader(f"⭐ Aktif Ürünler ({len(S['active'])} Adet)")
-st.dataframe(pd.DataFrame(S["active"]), use_container_width=True, hide_index=True)
