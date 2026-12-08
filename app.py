@@ -13,7 +13,6 @@ SUPPLIER_ID = "".join(re.findall(r"\d+", get_secret("TRENDYOL_SUPPLIER_ID")))
 API_KEY = get_secret("TRENDYOL_API_KEY")
 API_SECRET = get_secret("TRENDYOL_API_SECRET")
 GITHUB_TOKEN = get_secret("GITHUB_TOKEN")
-GITHUB_REPO = "faltun74-cmyk/trendyol-reklam-bottt"
 DEFAULT_NTFY = get_secret("NTFY_TOPIC") or "charm_icgiyim_trendyol_reklam"
 DAYS_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 
@@ -40,30 +39,45 @@ def save_data(d):
 if "st_data" not in st.session_state: st.session_state.st_data = load_data()
 S = st.session_state.st_data
 
-def update_github_karar(cpc_val, active_list):
-    if not GITHUB_TOKEN or not active_list: return False
-    api_url = "https://" + "https://github.com" + f"/repos/{GITHUB_REPO}/contents/karar.json"
-    headers = {"Authorization": f"Bearer {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+def push_to_github(cpc_val, active_list):
+    if not GITHUB_TOKEN:
+        return False, "GITHUB_TOKEN eksik"
+    url = "https://github.com"
+    headers = {
+        "Authorization": f"Bearer {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github+json"
+    }
+    sha = None
     try:
-        r_get = requests.get(api_url, headers=headers, timeout=10)
-        sha = r_get.json().get("sha") if r_get.status_code == 200 else None
-        payload_data = {
-            "tbm": cpc_val,
-            "barkodlar": [p["Barkod"] for p in active_list],
-            "guncelleme": get_now().strftime("%Y-%m-%d %H:%M:%S")
-        }
-        content_b64 = base64.b64encode(json.dumps(payload_data, ensure_ascii=False).encode("utf-8")).decode("utf-8")
-        body = {"message": "Otonom bot karar guncellemesi", "content": content_b64}
-        if sha: body["sha"] = sha
-        r_put = requests.put(api_url, headers=headers, json=body, timeout=10)
-        return r_put.status_code in [200, 201]
+        r_get = requests.get(url, headers=headers, timeout=10)
+        if r_get.status_code == 200:
+            sha = r_get.json().get("sha")
     except:
-        return False
+        pass
+
+    payload_data = {
+        "tbm": cpc_val,
+        "barkodlar": [p["Barkod"] for p in active_list],
+        "guncelleme": get_now().isoformat()
+    }
+    content_b64 = base64.b64encode(json.dumps(payload_data, ensure_ascii=False).encode("utf-8")).decode("utf-8")
+    body = {
+        "message": "Bot otomatik karar guncellemesi",
+        "content": content_b64
+    }
+    if sha:
+        body["sha"] = sha
+
+    try:
+        r_put = requests.put(url, headers=headers, json=body, timeout=15)
+        return r_put.status_code in, f"HTTP {r_put.status_code}"
+    except Exception as e:
+        return False, str(e)[:40]
 
 def push_notify(topic, title, msg):
     if not topic.strip(): return False, "Kanal boş"
     try:
-        r = requests.post("https://" + "ntfy.sh", json={"topic": topic.strip(), "title": title, "message": msg, "priority": 4}, timeout=12)
+        r = requests.post("https://ntfy.sh", json={"topic": topic.strip(), "title": title, "message": msg, "priority": 4}, timeout=12)
         return r.status_code == 200, f"HTTP {r.status_code}"
     except Exception as e: return False, str(e)[:60]
 
@@ -135,10 +149,11 @@ def run_bot(src="Manuel", reset_active=False):
             swap = bool(low and S["backup"])
             S["advice"] = f"🔄 DEĞİŞİM ÖNERİSİ: {', '.join(low)} stoğu azaldı. Durdurup yedekteki {len(S['backup'])} yeni ürüne geçin!" if swap else f"✅ Tüm {len(items)} ürün tarandı. Mevcut {len(cur)} ürün sağlıklı, {len(S['backup'])} yedek hazır."
         
-        gh_ok = update_github_karar(cpc, S["active"])
-        gh_not = " • ☁️ Panel Senkronize" if gh_ok else ""
-        S["status"] = f"{mode} • TBM: {cpc} TL{gh_not}"
-        log_act(f"Tarama ({src})", f"{len(items)} Ürün", f"TBM: {cpc} TL{gh_not}", "🔄 Değişim Önerisi" if swap else f"⭐ {len(S['active'])} Seçildi")
+        gh_ok, gh_msg = push_to_github(cpc, S["active"])
+        gh_durum = " • ☁️ Panele İletildi" if gh_ok else f" • ⚠️ GitHub: {gh_msg}"
+        
+        S["status"] = f"{mode} • TBM: {cpc} TL"
+        log_act(f"Tarama ({src})", f"{len(items)} Ürün", f"TBM: {cpc} TL{gh_durum}", "🔄 Değişim Önerisi" if swap else f"⭐ {len(S['active'])} Seçildi")
         if S.get("ntfy") and (src == "Manuel" or swap):
             push_notify(S["ntfy"], "Charm Ic Giyim Bot", f"{tm}: {len(items)} urun tarandi. TBM {cpc} TL. {S['advice']}")
     except Exception as e:
@@ -165,13 +180,13 @@ if b2.button("⏹️ Durdur", use_container_width=True):
 
 c1, c2 = st.columns(2)
 if c1.button("🔍 Tüm Mağazayı Tara & Öner", use_container_width=True):
-    with st.spinner("Mağazadaki tüm sayfalar taranıyor..."): run_bot("Manuel", False)
+    with st.spinner("Mağazadaki tüm sayfalar taranıyor ve panele iletiliyor..."): run_bot("Manuel", False)
     st.rerun()
 if c2.button("🔄 Yeni Ürünlere Geç", use_container_width=True):
     if S.get("backup"):
         S["active"], S["backup"] = S["backup"], []
-        update_github_karar(cpc, S["active"])
-        S["advice"] = "✅ Yeni ürün grubuna geçildi ve otonom panele aktarıldı!"
+        S["advice"] = "✅ Yeni ürün grubuna geçildi!"
+        push_to_github(cpc, S["active"])
         log_act("Rotasyon", "Yeni Grup", f"{len(S['active'])} ürüne geçildi", "🔄 Değişti")
         save_data(S); st.rerun()
     else:
@@ -193,4 +208,3 @@ with st.expander("⚙️ Bot Kuralları ve Saatlik TBM Ayarları", expanded=Fals
     r = S["rules"]
     col1, col2 = st.columns(2)
     r["cpc"] = col1.number_input("Taban TBM (TL)", value=float(r["cpc"]), step=0.05)
-    r["limit"] = col2.number_input("Aktif Ürün Limiti", value=int(r["limit"]), min_value=1, max_value=50)
