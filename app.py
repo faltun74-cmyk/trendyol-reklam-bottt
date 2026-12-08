@@ -157,55 +157,26 @@ st.dataframe(pd.DataFrame(S["history"]), use_container_width=True, hide_index=Tr
 
 if S["active"]:
     st.success(f"⭐ Seçilen Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
-    st.code("\n".join([p["Barkod"] for p in S["active"]]), language="text")
-    if S["active"]:
-  st.success(f"⭐ Seçilen Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
-  st.code("\n".join([p["Barkod"] for p in S["active"]]), language="text")
-
-  # --- YENİ EKLENECEK KISIM BAŞLANGICI ---
-  dinamik_veri = {
-      "tbm": cpc,
-      "barkodlar": [p["Barkod"] for p in S["active"]],
-  }
-  st.subheader("📲 Trendyol Reklam Paneline Aktar")
-  st.info(
-      "Sağ üstteki kopyala ikonuna basın ve Trendyol Reklam Paneli'ndeki turuncu"
-      " butona tıklayın."
-  )
-  st.code(json.dumps(dinamik_veri), language="json")
-  # --- YENİ EKLENECEK KISIM BİTİŞİ ---
-
-# Buradan sonraki "if S['backup']:" ve diğer tüm kodlarınız AYNEN KALACAK
-if S["backup"]:
-  with st.expander(
-      f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=False
-  ):
-    st.code("\n".join([p["Barkod"] for p in S["backup"]]), language="text")
-
+    st.dataframe(pd.DataFrame(S["active"]), use_container_width=True, hide_index=True)
+    dinamik_veri = {"tbm": cpc, "barkodlar": [p["Barkod"] for p in S["active"]]}
+    st.subheader("📲 Trendyol Reklam Paneline Aktar")
+    st.info("Sağ üstteki kopyala ikonuna basın ve Trendyol Reklam Paneli'ndeki turuncu butona tıklayın.")
+    st.code(json.dumps(dinamik_veri), language="json")
 
 if S["backup"]:
     with st.expander(f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=False):
-        st.code("\n".join([p["Barkod"] for p in S["backup"]]), language="text")
         st.dataframe(pd.DataFrame(S["backup"]), use_container_width=True, hide_index=True)
+        st.code("\n".join([p["Barkod"] for p in S["backup"]]), language="text")
 
-with st.expander("📊 Performans & ROAS Kontrolü", expanded=False):
-    sp = st.number_input("Harcama (TL)", 0.0, 50000.0, 100.0, 10.0)
-    cl = st.number_input("Tıklama", 0, 50000, 30, 5)
-    rv = st.number_input("Ciro (TL)", 0.0, 200000.0, 480.0, 20.0)
-    if st.button("🧠 Karar Ver", use_container_width=True):
-        roas = round(rv / sp, 2) if sp > 0 else 0
-        dec = "🛑 DURDUR: 25+ tıklama satış yok, 'Yeni Ürünlere Geç' butonuna basın!" if (cl >= 25 and rv == 0) else (f"🚀 KÂRLI (ROAS: {roas}): Devam edin!" if roas >= S["rules"]["roas"] else f"⚠️ DÜŞÜK ROAS ({roas}): TBM düşürün veya ürün değiştirin.")
-        st.warning(dec); log_act("ROAS", f"Harcama:{sp}", f"ROAS:{roas}", dec[:30])
-
-with st.expander("🔔 Telefon Bildirim (ntfy)", expanded=False):
-    nt = st.text_input("ntfy Kanalı", value=S.get("ntfy", DEFAULT_NTFY))
-    if st.button("💾 Kaydet & Test Gönder", use_container_width=True):
-        S["ntfy"] = nt.strip(); save_data(S)
-        ok, inf = push_notify(nt, "Charm Ic Giyim Bot", "Test bildirimi basarili!")
-        st.success(f"✅ {inf}") if ok else st.error(f"❌ {inf}")
-
-with st.expander("🎯 Bütçe, Ürün & Saatlik TBM Ayarları", expanded=False):
-    S["rules"]["limit"] = st.number_input("Maksimum Ürün Sayısı", 1, 50, int(S["rules"]["limit"]), 1)
-    S["rules"]["budget"] = st.number_input("Günlük Bütçe (TL)", 50.0, 10000.0, float(S["rules"]["budget"]), 25.0)
-    S["rules"]["cpc"] = st.number_input("Taban TBM (TL)", 0.30, 20.0, float(S["rules"]["cpc"]), 0.10)
-    S["rules"]["stock"] = st.number_input("Minimum Stok", 1, 1000, int(S["rules"]["stock"]), 5)
+with st.expander("⚙️ Bot Kuralları ve Saatlik TBM Ayarları", expanded=False):
+    r = S["rules"]
+    col1, col2 = st.columns(2)
+    r["cpc"] = col1.number_input("Taban TBM (TL)", value=float(r["cpc"]), step=0.05)
+    r["limit"] = col2.number_input("Aktif Ürün Limiti", value=int(r["limit"]), min_value=1, max_value=50)
+    r["stock"] = col1.number_input("Minimum Stok", value=int(r["stock"]), min_value=1)
+    r["price"] = col2.number_input("Minimum Fiyat (TL)", value=float(r["price"]), step=10.0)
+    r["multi"] = st.checkbox("Sadece Çoklu/Set Ürünleri Seç", value=bool(r["multi"]))
+    if st.button("💾 Ayarları Kaydet", use_container_width=True):
+        save_data(S)
+        st.success("✅ Ayarlar kaydedildi!")
+        st.rerun()
