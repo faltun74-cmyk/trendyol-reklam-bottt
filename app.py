@@ -12,10 +12,28 @@ def get_secret(k):
 SUPPLIER_ID = "".join(re.findall(r"\d+", get_secret("TRENDYOL_SUPPLIER_ID")))
 API_KEY = get_secret("TRENDYOL_API_KEY")
 API_SECRET = get_secret("TRENDYOL_API_SECRET")
+GITHUB_TOKEN = get_secret("GITHUB_TOKEN")
+GITHUB_REPO = "faltun74-cmyk/trendyol-reklam-bottt"
 DEFAULT_NTFY = get_secret("NTFY_TOPIC") or "charm_icgiyim_trendyol_reklam"
 DAYS_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"]
 
 def get_now(): return datetime.now(timezone(timedelta(hours=3)))
+
+def sync_decision_to_github(tbm, barkodlar):
+    if not GITHUB_TOKEN: return False, "GitHub Token eksik"
+    url = f"https://github.com{GITHUB_REPO}/contents/karar.json"
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github.v3+json"}
+    try:
+        r = requests.get(url, headers=headers, timeout=10)
+        sha = r.json().get("sha") if r.status_code == 200 else None
+        payload_data = {"tbm": tbm, "barkodlar": barkodlar, "zaman": get_now().strftime("%d.%m.%Y %H:%M:%S")}
+        encoded = base64.b64encode(json.dumps(payload_data, ensure_ascii=False).encode("utf-8")).decode("utf-8")
+        body = {"message": f"Bot karari: TBM {tbm}", "content": encoded}
+        if sha: body["sha"] = sha
+        put_r = requests.put(url, headers=headers, json=body, timeout=10)
+        return put_r.status_code in, f"HTTP {put_r.status_code}"
+    except Exception as e:
+        return False, str(e)[:40]
 
 def load_data():
     if os.path.exists(LOG_FILE):
@@ -112,8 +130,10 @@ def run_bot(src="Manuel", reset_active=False):
             S["backup"] = [c for c in clean if c["Barkod"] not in act_b][:lim]
             swap = bool(low and S["backup"])
             S["advice"] = f"🔄 DEĞİŞİM ÖNERİSİ: {', '.join(low)} stoğu azaldı. Durdurup yedekteki {len(S['backup'])} yeni ürüne geçin!" if swap else f"✅ Tüm {len(items)} ürün tarandı. Mevcut {len(cur)} ürün sağlıklı, {len(S['backup'])} yedek hazır."
+        
+        ok, sync_msg = sync_decision_to_github(cpc, [p["Barkod"] for p in S["active"]])
         S["status"] = f"{mode} • TBM: {cpc} TL"
-        log_act(f"Tarama ({src})", f"{len(items)} Ürün", f"TBM: {cpc} TL", "🔄 Değişim Önerisi" if swap else f"⭐ {len(S['active'])} Seçildi")
+        log_act(f"Tarama ({src})", f"{len(items)} Ürün", f"TBM: {cpc} TL", "☁️ Panele Gönderildi" if ok else f"⚠️ {sync_msg}")
         if S.get("ntfy") and (src == "Manuel" or swap):
             push_notify(S["ntfy"], "Charm Ic Giyim Bot", f"{tm}: {len(items)} urun tarandi. TBM {cpc} TL. {S['advice']}")
     except Exception as e:
@@ -139,14 +159,15 @@ if b2.button("⏹️ Durdur", use_container_width=True):
     S["running"] = False; log_act("Sistem", "Bot", "Manuel durduruldu", "🔴 Durdu"); st.rerun()
 
 c1, c2 = st.columns(2)
-if c1.button("🔍 Tüm Mağazayı Tara & Öner", use_container_width=True):
-    with st.spinner("Mağazadaki tüm sayfalar taranıyor..."): run_bot("Manuel", False)
+if c1.button("🔍 Tüm Mağazayı Tara & Panele Gönder", use_container_width=True):
+    with st.spinner("Mağaza taranıyor ve karar buluta gönderiliyor..."): run_bot("Manuel", False)
     st.rerun()
 if c2.button("🔄 Yeni Ürünlere Geç", use_container_width=True):
     if S.get("backup"):
         S["active"], S["backup"] = S["backup"], []
-        S["advice"] = "✅ Yeni ürün grubuna geçildi!"
-        log_act("Rotasyon", "Yeni Grup", f"{len(S['active'])} ürüne geçildi", "🔄 Değişti")
+        sync_decision_to_github(cpc, [p["Barkod"] for p in S["active"]])
+        S["advice"] = "✅ Yeni ürün grubuna geçildi ve buluta gönderildi!"
+        log_act("Rotasyon", "Yeni Grup", f"{len(S['active'])} ürüne geçildi", "☁️ Gönderildi")
         save_data(S); st.rerun()
     else:
         with st.spinner("Yeni ürünler aranıyor..."): run_bot("Manuel", True)
@@ -156,27 +177,12 @@ st.subheader("📊 Son İşlemler (Canlı Kayıt)")
 st.dataframe(pd.DataFrame(S["history"]), use_container_width=True, hide_index=True)
 
 if S["active"]:
-    st.success(f"⭐ Seçilen Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
+    st.success(f"⭐ Aktif {len(S['active'])} Ürün (TBM: **{cpc} TL**) — Otomatik Eşitlendi:")
     st.dataframe(pd.DataFrame(S["active"]), use_container_width=True, hide_index=True)
-    
-    dinamik_veri = {"tbm": cpc, "barkodlar": [p["Barkod"] for p in S["active"]]}
-    json_metin = json.dumps(dinamik_veri, ensure_ascii=False)
-    
-    st.subheader("📲 Trendyol Reklam Paneline Aktar")
-    st.code(json_metin, language="json")
-    
-    safe_json = json_metin.replace("\\", "\\\\").replace("'", "\\'")
-    st.components.v1.html(f"""
-        <button onclick="navigator.clipboard.writeText('{safe_json}'); this.innerText='✅ Kopyalandı! Şimdi Trendyol Paneline Geçin'; this.style.background='#28a745';" 
-                style="width:100%; padding:14px; background:#f27a1a; color:white; border:none; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer;">
-            📋 Bot Verisini Tek Tıkla Kopyala
-        </button>
-    """, height=65)
 
 if S["backup"]:
     with st.expander(f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=False):
         st.dataframe(pd.DataFrame(S["backup"]), use_container_width=True, hide_index=True)
-        st.code("\n".join([p["Barkod"] for p in S["backup"]]), language="text")
 
 with st.expander("⚙️ Bot Kuralları ve Saatlik TBM Ayarları", expanded=False):
     r = S["rules"]
@@ -184,9 +190,3 @@ with st.expander("⚙️ Bot Kuralları ve Saatlik TBM Ayarları", expanded=Fals
     r["cpc"] = col1.number_input("Taban TBM (TL)", value=float(r["cpc"]), step=0.05)
     r["limit"] = col2.number_input("Aktif Ürün Limiti", value=int(r["limit"]), min_value=1, max_value=50)
     r["stock"] = col1.number_input("Minimum Stok", value=int(r["stock"]), min_value=1)
-    r["price"] = col2.number_input("Minimum Fiyat (TL)", value=float(r["price"]), step=10.0)
-    r["multi"] = st.checkbox("Sadece Çoklu/Set Ürünleri Seç", value=bool(r["multi"]))
-    if st.button("💾 Ayarları Kaydet", use_container_width=True):
-        save_data(S)
-        st.success("✅ Ayarlar kaydedildi!")
-        st.rerun()
