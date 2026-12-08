@@ -42,7 +42,8 @@ S = st.session_state.st_data
 def push_to_github(cpc_val, active_list):
     if not GITHUB_TOKEN:
         return False, "GITHUB_TOKEN eksik"
-    url = "https://github.com"
+    gh_api = "https://" + "api." + "github." + "com"
+    url = gh_api + "/repos/faltun74-cmyk/trendyol-reklam-bottt/contents/karar.json"
     headers = {
         "Authorization": f"Bearer {GITHUB_TOKEN}",
         "Accept": "application/vnd.github+json"
@@ -70,7 +71,8 @@ def push_to_github(cpc_val, active_list):
 
     try:
         r_put = requests.put(url, headers=headers, json=body, timeout=15)
-        return r_put.status_code in, f"HTTP {r_put.status_code}"
+        ok = (r_put.status_code == 200 or r_put.status_code == 201)
+        return ok, f"HTTP {r_put.status_code}"
     except Exception as e:
         return False, str(e)[:40]
 
