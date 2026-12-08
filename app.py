@@ -158,10 +158,20 @@ st.dataframe(pd.DataFrame(S["history"]), use_container_width=True, hide_index=Tr
 if S["active"]:
     st.success(f"⭐ Seçilen Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
     st.dataframe(pd.DataFrame(S["active"]), use_container_width=True, hide_index=True)
+    
     dinamik_veri = {"tbm": cpc, "barkodlar": [p["Barkod"] for p in S["active"]]}
+    json_metin = json.dumps(dinamik_veri, ensure_ascii=False)
+    
     st.subheader("📲 Trendyol Reklam Paneline Aktar")
-    st.info("Sağ üstteki kopyala ikonuna basın ve Trendyol Reklam Paneli'ndeki turuncu butona tıklayın.")
-    st.code(json.dumps(dinamik_veri), language="json")
+    st.code(json_metin, language="json")
+    
+    safe_json = json_metin.replace("\\", "\\\\").replace("'", "\\'")
+    st.components.v1.html(f"""
+        <button onclick="navigator.clipboard.writeText('{safe_json}'); this.innerText='✅ Kopyalandı! Şimdi Trendyol Paneline Geçin'; this.style.background='#28a745';" 
+                style="width:100%; padding:14px; background:#f27a1a; color:white; border:none; border-radius:8px; font-size:16px; font-weight:bold; cursor:pointer;">
+            📋 Bot Verisini Tek Tıkla Kopyala
+        </button>
+    """, height=65)
 
 if S["backup"]:
     with st.expander(f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=False):
