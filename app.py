@@ -158,6 +158,30 @@ st.dataframe(pd.DataFrame(S["history"]), use_container_width=True, hide_index=Tr
 if S["active"]:
     st.success(f"⭐ Seçilen Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
     st.code("\n".join([p["Barkod"] for p in S["active"]]), language="text")
+    if S["active"]:
+  st.success(f"⭐ Seçilen Aktif {len(S['active'])} Barkod (TBM: **{cpc} TL**):")
+  st.code("\n".join([p["Barkod"] for p in S["active"]]), language="text")
+
+  # --- YENİ EKLENECEK KISIM BAŞLANGICI ---
+  dinamik_veri = {
+      "tbm": cpc,
+      "barkodlar": [p["Barkod"] for p in S["active"]],
+  }
+  st.subheader("📲 Trendyol Reklam Paneline Aktar")
+  st.info(
+      "Sağ üstteki kopyala ikonuna basın ve Trendyol Reklam Paneli'ndeki turuncu"
+      " butona tıklayın."
+  )
+  st.code(json.dumps(dinamik_veri), language="json")
+  # --- YENİ EKLENECEK KISIM BİTİŞİ ---
+
+# Buradan sonraki "if S['backup']:" ve diğer tüm kodlarınız AYNEN KALACAK
+if S["backup"]:
+  with st.expander(
+      f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=False
+  ):
+    st.code("\n".join([p["Barkod"] for p in S["backup"]]), language="text")
+
 
 if S["backup"]:
     with st.expander(f"🆕 Önerilen Yedek Ürünler ({len(S['backup'])} Adet)", expanded=False):
